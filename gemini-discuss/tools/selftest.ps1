@@ -13,6 +13,12 @@
        T4 既无 -Question 也无模式   → 13
        T5 锁被活跃进程持有          → 12
        T6 旧文档链接认领             → 3（但必须报"旧格式链接"）
+       T7 -Attach + daemon 不可达    → 3
+       T8 -ListModels + daemon 不可达 → 3
+       T9 -DryRun 结构化提问          → 0，且包含四段标题
+       T10 新讨论未确认契约          → 15
+       T11 -ScopeConfirmed + daemon 不可达 → 3
+       T12 -SkipScopeConfirm + daemon 不可达 → 3
   退出码 0 = 全 PASS。
 .EXAMPLE
   pwsh -File selftest.ps1
@@ -22,6 +28,10 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+# 子进程 ask-gemini.ps1 现在固定用 UTF-8 写控制台；父进程也必须按 UTF-8 解码，
+# 否则中文 Windows 上会把子进程输出读成乱码，导致断言误判。
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $scriptPath = Join-Path $SkillDir "scripts\ask-gemini.ps1"
 $lintPath   = Join-Path $SkillDir "tools\lint.ps1"
 $badSample  = Join-Path $SkillDir "tools\lint-testdata-bad.ps1"
@@ -100,7 +110,7 @@ try {
   $lockPath = Join-Path $tmpState "t5.lock"
   @{ pid = $PID; time = (Get-Date).ToString("o"); session = 't5' } | ConvertTo-Json -Compress |
     ForEach-Object { [System.IO.File]::WriteAllText($lockPath, $_, (New-Object System.Text.UTF8Encoding($false))) }
-  $r = Invoke-Target -TargetArgs (@("-Question", "x", "-Session", "t5", "-DocPath", (Join-Path $tmpDocs "t5.md")) + $deadDaemon) -Env $envMap
+  $r = Invoke-Target -TargetArgs (@("-Question", "x", "-Session", "t5", "-DocPath", (Join-Path $tmpDocs "t5.md"), "-SkipScopeConfirm") + $deadDaemon) -Env $envMap
   Add-Result "T5 锁被活跃进程持有 → 12" ($r.code -eq 12) "exit=$($r.code)"
   Remove-Item $lockPath -Force -ErrorAction SilentlyContinue
 
@@ -120,6 +130,36 @@ try {
   # T7：Attach 关键词 + 不可达 daemon → 3（daemon 先失败）
   $r = Invoke-Target -TargetArgs (@("-Attach", "某会话", "-Session", "t7", "-DocPath", (Join-Path $tmpDocs "t7.md")) + $deadDaemon) -Env $envMap
   Add-Result "T7 -Attach + daemon 不可达 → 3" ($r.code -eq 3) "exit=$($r.code)"
+
+  # T8：-ListModels + 不可达 daemon → 3（不需要 -Question）
+  $r = Invoke-Target -TargetArgs (@("-ListModels") + $deadDaemon) -Env $envMap
+  Add-Result "T8 -ListModels + daemon 不可达 → 3" ($r.code -eq 3) "exit=$($r.code)"
+
+  # T9：-DryRun 结构化提问 → 0，且四段齐全（不碰浏览器、不写文档）
+  $ctxFile = Join-Path $tmpWork "ctx.md"
+  $ctxText = @'
+# 示例
+
+```c
+int add(int a,int b){return a+b;}
+```
+'@
+  $ctxText | Set-Content $ctxFile -Encoding UTF8
+  $r = Invoke-Target -TargetArgs @("-DryRun", "-Session", "t9", "-Background", "背景X", "-Context", "片段Y", "-ContextFile", $ctxFile, "-Question", "问题Z", "-Expect", "期望W") -Env $envMap
+  $hasAll = ($r.out -match '## 背景') -and ($r.out -match '## 相关资料 / 代码') -and ($r.out -match '## 问题') -and ($r.out -match '## 期望的回答')
+  Add-Result "T9 -DryRun 结构化提问 → 0 且四段齐全" ($r.code -eq 0 -and $hasAll) "exit=$($r.code)"
+
+  # T10：新讨论未确认契约 → 15（在 daemon 之前拦截）
+  $r = Invoke-Target -TargetArgs (@("-Question", "x", "-Session", "t10", "-DocPath", (Join-Path $tmpDocs "t10.md")) + $deadDaemon) -Env $envMap
+  Add-Result "T10 新讨论未确认契约 → 15" ($r.code -eq 15) "exit=$($r.code)"
+
+  # T11：确认契约后放行 → daemon 先失败 3
+  $r = Invoke-Target -TargetArgs (@("-Question", "x", "-Session", "t11", "-DocPath", (Join-Path $tmpDocs "t11.md"), "-ScopeConfirmed") + $deadDaemon) -Env $envMap
+  Add-Result "T11 -ScopeConfirmed + daemon 不可达 → 3" ($r.code -eq 3) "exit=$($r.code)"
+
+  # T12：显式跳过契约（事实问答）→ daemon 先失败 3
+  $r = Invoke-Target -TargetArgs (@("-Question", "x", "-Session", "t12", "-DocPath", (Join-Path $tmpDocs "t12.md"), "-SkipScopeConfirm") + $deadDaemon) -Env $envMap
+  Add-Result "T12 -SkipScopeConfirm + daemon 不可达 → 3" ($r.code -eq 3) "exit=$($r.code)"
 } finally {
   Pop-Location
   Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
