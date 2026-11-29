@@ -24,10 +24,10 @@
 | 依赖 | 说明 |
 |---|---|
 | Windows + **PowerShell 7** | `pwsh` 必须在 PATH（Windows 自带的是 5.1，脚本需要 7） |
-| **Edge**（或 Chrome/Brave/Vivaldi） | 其中一个浏览器登录 Gemini |
+| **Edge / Edge Beta**（或 Chrome/Brave/Vivaldi） | 其中一个浏览器登录 Gemini；Edge Beta 进程名同样是 `msedge`，脚本按前台 PID + Gemini 窗口标题选窗口，不会误激活 stable |
 | **Kimi WebBridge 扩展 + daemon** | 官方页面：<https://www.kimi.com/products/kimi-webbridge>（中文）。安装扩展后启动 daemon：`"%USERPROFILE%\.kimi-webbridge\bin\kimi-webbridge.exe" start` |
 | **Clash Party / mihomo（TUN 模式）** | 脚本每轮自动预检：进程在跑、TUN 网卡 Up、直连 Gemini 不提示地区不支持。代理没开会 `exit 16` |
-| Gemini 界面语言 | **简体中文**（脚本按中文标签定位；英文界面暂未适配） |
+| Gemini 界面语言 | **简体中文或英文**（核心问答/模式双语；侧栏/上传/Deep Research 中文优先） |
 
 > 脚本只通过本机 daemon 驱动你自己的浏览器，不发送任何数据到第三方服务。
 
@@ -71,6 +71,24 @@ pwsh -File $skill -Attach "会话标题关键字" -Session uart-basics
 ```
 
 回答会直接打印到 stdout，同时追加到 `<当前目录>\docs\gemini_qa\<日期>-<session>.md`（可用 `-DocPath` 指定）。
+
+## 只查/设模型与思考档（不提问）
+
+别手工点菜单、反复开页面；用现成脚本：
+
+```powershell
+$mode = "$env:USERPROFILE\.agents\skills\gemini-discuss\tools\gemini-mode.ps1"
+
+pwsh -File $mode -List
+pwsh -File $mode -List -Account someone@gmail.com -Json
+pwsh -File $mode -Session bridge-arch -Model "4 Neon" -Thinking "高"
+pwsh -File $mode -ConvUrl https://gemini.google.com/u/0/app/<id> -Model "4 Neon" -Thinking "高"
+```
+
+- `-List` 只读；`-SetMode` 不发送问题、不写文档、不创建新讨论。
+- `-Session` 复用讨论标签；不带 `-Session`/`-ConvUrl` 时复用 `gem-browse` 公共标签，不会反复开页面。
+- 成功输出 `OK: model=... thinking=... picker=...`。讨论在跑 `exit 12`；账号找不到 `14`；网络预检失败 `16`；模式未确认 `17`。
+- 英文界面自动映射 `High/Medium/Low`；`4 Carbon` 可能可见但不可选（tier/rollout），失败时保留当前 picker。
 
 ## 结构化提问（推荐）
 
@@ -125,7 +143,7 @@ pwsh -File $skill -Session arch-review `
 ## 使用须知（重要）
 
 1. **运行时会短暂激活浏览器窗口**——这是 Gemini 网页的硬要求：页面在后台加载会进入降级态（内容不渲染、输入不生效），脚本必须让标签可见才能工作。**发送成功后等待生成时完全不需要前台**，脚本不会再抢焦点。
-2. **发送“看起来失败”时不要立刻重跑**：可能实际已发出（只是页面没刷新）。脚本内部会先重载核实；手动重试前先用 `-Status` 或浏览器核对。
+2. **发送“看起来失败”时不要自动重跑**：脚本不会自动重载/重发/重开新会话；先 `-Status` 或浏览器核对，由 agent 决定下一轮。新建失败会留下 pending，下一次新建会 `exit 18`，检查后 `-ClearPending` 或 `-ForceNew`。
 3. 同一话题**始终用同一个 `-Session`**，不要每轮改名字/标题/文档，否则会开出重复对话。
 4. 扩展槽位只能被一个浏览器实例占用；若日志出现 `slot held by`，关掉多余的浏览器实例。
 5. 如果 Gemini 生成了 **Canvas / 独立文档卡片**，脚本只能读到正文摘要；默认会在问题末尾要求“直接正文回答，不要创建 Canvas”（`-NoCanvasGuard` 可关）。
@@ -133,7 +151,7 @@ pwsh -File $skill -Session arch-review `
 ## 自检（改脚本后必跑）
 
 ```powershell
-pwsh -File "$skill\..\tools\selftest.ps1"        # lint + 检查器自证 + T1-T12 离线用例（不碰浏览器）
+pwsh -File "$skill\..\tools\selftest.ps1"        # lint + 检查器自证 + T1-T14 离线用例（不碰浏览器）
 pwsh -File "$skill\..\tools\verify-docs.ps1" -Roots <项目根>   # 文档体检（离线）
 ```
 
@@ -143,7 +161,7 @@ pwsh -File "$skill\..\tools\verify-docs.ps1" -Roots <项目根>   # 文档体检
 gemini-discuss/
 ├─ SKILL.md                 # 技能说明（AI 读取；含全部参数/退出码/约束）
 ├─ scripts/ask-gemini.ps1   # 主脚本
-├─ tools/                   # selftest / lint / verify-docs
+├─ tools/                   # selftest / lint / verify-docs / gemini-mode
 └─ notes/ui-facts.md        # 网页 UI 事实（改版维护用）
 ```
 
@@ -155,7 +173,10 @@ gemini-discuss/
 | `exit 14` | 浏览器没登录 Gemini，或 `-Account` 指定的账号不在该浏览器 |
 | `exit 15` | 新讨论未确认契约：先和用户确认背景/目标/约束/资料清单，再加 `-ScopeConfirmed` 重跑 |
 | `exit 16` | 代理/TUN 预检失败：打开 Clash Party、启用 TUN，确认能直连 https://gemini.google.com/；用 `-CheckNet` 诊断 |
-| `exit 7` / `exit 8` | 页面降级/发送未生效：等几秒重跑同一条命令（脚本会先核实，不会重复提问） |
+| `exit 17` | `-SetMode` 后模式未确认：看 stderr 的 picker；模型可能不可用，换回 `4 Neon` 或先 `-List` |
+| `exit 18` | 上次新建会话未确认（pending）：**不要自动再建**；检查浏览器后 `-ClearPending` 或 `-ForceNew` |
+| `exit 19` | Gemini 限流/额度耗尽：**不要重试**；等额度恢复或由 agent 决定 |
+| `exit 7` / `exit 8` | 页面降级/发送未核实：脚本不会自动重发；先检查浏览器/会话记录，必要时 `-Attach`，由 agent 决定 |
 | 回答只拿到摘要 | 可能生成了 Canvas 卡片。看 stderr 的告警；下一轮在 `-Expect` 里明确“直接正文回答，不要创建 Canvas” |
 | 公式重复/代码语言是大写 | 说明本轮走了 DOM 兜底（复制按钮不可用）；优先检查「复制」按钮是否还在 |
 | 技能列表里没有 | 确认文件夹层级是 `.../skills/gemini-discuss/SKILL.md`，然后重启会话 |

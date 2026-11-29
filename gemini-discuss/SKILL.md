@@ -366,6 +366,31 @@ Gemini 账号 x@y（u/0）| 当前模式: Neon高
 
 ---
 
+## 现成可复用脚本：只查/设模型与思考档
+
+`tools\gemini-mode.ps1` 是薄封装：**不提问、不写文档、不创建新讨论**。别的 agent 不要手工点菜单。
+
+```powershell
+# 只读：当前账号可用模型/思考档 + 当前选择
+pwsh -File tools\gemini-mode.ps1 -List
+pwsh -File tools\gemini-mode.ps1 -List -Account someone@gmail.com -Json
+
+# 设置：复用讨论标签（推荐，避免另开页面）
+pwsh -File tools\gemini-mode.ps1 -Session bridge-arch -Model "4 Neon" -Thinking "高"
+
+# 设置：指定会话 URL（没有本地 state 时用）
+pwsh -File tools\gemini-mode.ps1 -ConvUrl https://gemini.google.com/u/0/app/<id> -Model "4 Neon" -Thinking "高"
+
+# 设置：不带 -Session/-ConvUrl 时复用 gem-browse 公共标签（不反复开页面）
+pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thinking "高"
+```
+
+- 成功输出 `OK: model=4 Neon thinking=高 picker=NeonHigh`；英文界面会输出 `thinking=High`。
+- `-List` 只读、不耗额度；`-SetMode` 不发送问题、不写文档、不创建新讨论。
+- 退出码：讨论正在跑 `12`；账号找不到 `14`；网络预检失败 `16`；模式未确认 `17`。
+- 多账号：`-Account` 显式指定；`-Session` 用 state 里的账号，账号切换后请用 `-Account`/`-ConvUrl`。
+- 英文界面：模型按模型名（4 Neon/4 Hydrogen/4 Carbon）匹配，思考档自动映射 `High/Medium/Low`。
+
 ## Gemini 网页端的操作现实（必读——这些不是脚本能绕过的）
 
 实测（Edge + Gemini Web 2026-11 版 UI）：
@@ -375,7 +400,7 @@ Gemini 账号 x@y（u/0）| 当前模式: Neon高
 | **页面必须在“可见”状态下加载/交互**：窗口被遮挡/最小化时加载的页面会进入降级态（会话内容不渲染、输入不注册、发送键不出现、模式选择器不渲染） | 脚本会在关键节点自动激活浏览器窗口（`AttachThreadInput` 组合拳）。运行期间**浏览器会短暂弹到前台**，这是 Gemini 网页的硬要求，不是脚本选择 |
 | **CDP 键盘/鼠标事件在页面不可见时被静默丢弃** | 脚本等待“可见+就绪”后才输入；你不需要手动准备什么 |
 | **模型/思考档菜单只认真实键盘**（roving tabindex；合成点击无效） | 脚本用键盘导航（方向键+Enter）设置模式；仅在模式需要变更时执行。**hover 只用于枚举菜单，不用于选择** |
-| **「发送」靠 CDP Enter（真实按键）**；发送结果用会话记录（user-query 计数）核实 | **绝不盲重试**——盲目重试可能把同一问题发出多次。脚本失败时会先重载核实，再决定是否重试 |
+| **「发送」靠 CDP Enter（真实按键）**；发送结果用会话记录（user-query 计数）核实 | **绝不盲重试**——脚本不做自动重发/自动重开。失败只返回退出码，由 agent 检查会话记录后决定下一步 |
 | **生成中按钮是 `button[aria-label="停止回答"]`**（旧 `.stop-button` 已不存在） | 脚本用它判断“仍在生成”，避免把思考停顿当成完成 |
 | **完成信号是最后一条 `model-response` 的 `.response-footer.complete`** | 脚本优先等 `complete`；只有“确实看到停止按钮并消失”或旧 UI 无 footer 时才按文本稳定兜底 |
 | **可能生成 Canvas / 独立文档卡片**（`model-response .rrc-title`） | 脚本只读得到对话正文摘要；脚本默认在问题末尾附加“直接正文回答，不要创建 Canvas”指令（`-NoCanvasGuard` 可关）。若仍出现，脚本会告警并在文档里加注 |
@@ -383,7 +408,7 @@ Gemini 账号 x@y（u/0）| 当前模式: Neon高
 | 侧栏会话列表折叠时不渲染；展开动作（点「主菜单」）在隐藏态也有效 | `-ListChats` / `-Attach` 先自动展开侧栏 |
 | 后台运行 vs 前台 | **等待生成可以完全后台**（实测：发送成功后最小化窗口，回答照常写入 DOM 并完成）；只有**打开页面 / 设置模式 / 按下发送**三个短时刻需要前台 |
 
-**界面语言：需要简体中文。** 脚本按中文标签定位（发送键、模式菜单的「思考等级/低/中/高」、停止按钮等）；英文界面暂未适配。
+**界面语言：核心问答与模型/思考档支持简体中文和英文。** 发送键、停止按钮、复制按钮、模式菜单都有中英双语 fallback；侧栏 `-ListChats`/`-Attach`、上传、Deep Research 仍按中文标签，英文界面未完全适配。
 
 ---
 
@@ -404,7 +429,7 @@ Gemini 账号 x@y（u/0）| 当前模式: Neon高
 
 | 禁止 | 原因 / 正确做法 |
 |---|---|
-| **发送“看起来失败”时立刻重跑同一条命令** | 可能实际已发出（只是页面没刷新）。脚本内部会先重载核实再决定；人工介入时也先用 `-Status`/浏览器核对会话后再重试 |
+| **发送“看起来失败”时自动重跑同一条命令** | 会重复提问并触发 Gemini 限流。脚本只返回错误；先 `-Status`/浏览器核对，由 agent 决定是否下一轮 |
 | **每轮改 session 名**（`xaxis` → `xaxis2`） | 会开出多条重复对话。同一个话题永远用同一个 `-Session` |
 | **每轮改 `-Title` / `-GroupTitle`** | 会在浏览器里多长出一个标签分组。分组名和标题一旦建立就粘在 state 里，别动 |
 | **同一个话题换文档**（`wedge.md` → `wedge2.md`） | 档案被撕碎。续聊必须复用同一份文档 |
@@ -430,6 +455,8 @@ Gemini 账号 x@y（u/0）| 当前模式: Neon高
 | `-CheckNet` | 只做代理/TUN/直连 Gemini 预检；OK → 0，失败 → 16 |
 | `-SkipNetworkCheck` | 跳过每轮代理/TUN 预检（已知网络正常时用） |
 | `-ListModels` | **只读**枚举当前账号可用的模型/思考档与当前选择；不提问、不改设置 |
+| `-SetMode` | 只设置/确认模型与思考档；不提问、不写文档。配合 `-Session`/`-ConvUrl` 复用会话标签 |
+| `-ClearPending` | 清理“上次新建未确认”的 pending 标记（配合 `-Session`；可单独使用） |
 | `-Json` | 配合 `-ListModels` 输出 JSON |
 | `-DryRun` | 只组装并打印最终 prompt，不碰浏览器、不写文档 |
 | `-ScopeConfirmed` | 新讨论首轮使用：已和用户确认过背景/目标/约束/资料清单 |
@@ -458,17 +485,28 @@ Gemini 账号 x@y（u/0）| 当前模式: Neon高
 
 ---
 
+## 失败处理：脚本不自动重试（重要）
+
+- **脚本只是工具**：发送/页面/限流失败时，它只返回退出码和 stderr 证据，**不自动重载、不重发、不重开新会话**。下一步由 agent 检查浏览器/会话记录后决定。
+- **新建会话 pending**：新建失败会留下 `state\<session>.pending.json`；再次新建会 `exit 18`，不会又开一条。检查后由 agent 决定：
+  - 已发出/已回答 → 收结果（`-Attach`/`-ConvUrl` 或手工整理），再清理；
+  - 未发出 → 由 agent 决定 `-ClearPending` 后是否再跑一轮；
+  - 放弃旧线程 → `-ForceNew`。
+- **限流**：检测到 limit/quota 文案 → `exit 19`；不要重试，等额度恢复。
+- **发送失败 7/8/9**：先 `-Status` / `-ListChats` / 浏览器核对；必要时 `-Attach` 接管原会话，不要自动重跑。
+- `-MaxRecover` 只用于“标签丢了，按 convUrl 重开标签”，**不是发送重试**。
+
 ## 退出码表（脚本真实会返回的；**按表行动，不要自己猜**）
 
 | 码 | 含义 | 你该做什么 |
 |---|---|---|
 | 0 | 成功 | — |
-| 3 | webbridge daemon 不可用 | 跑 `"%USERPROFILE%\.kimi-webbridge\bin\kimi-webbridge.exe" start` 后重试**同样**命令 |
-| 5 | 页面未就绪（登录墙/加载失败/改版） | 检查浏览器；稍后重跑同一条命令 |
+| 3 | webbridge daemon 不可用 | 跑 `"%USERPROFILE%\.kimi-webbridge\bin\kimi-webbridge.exe" start`；由 agent 确认后再决定是否重跑 |
+| 5 | 页面未就绪（登录墙/加载失败/改版） | 检查浏览器；脚本不自动重试，由 agent 决定是否下一轮 |
 | 6 | 有锚点但打不开会话页 / 会话为空 | **不要 `-New`**。先 `-Status` 看链接；确认浏览器能打开该链接 |
-| 7 | 填入问题失败（发送键闸门超时） | 页面降级且恢复失败。稍后重跑同一条命令 |
-| 8 | 发送失败（**已核实**没有新提问） | 检查浏览器状态后重跑；不要连续重试 |
-| 9 | 生成超时且无回答 | 会话链接已记录，重跑同一条命令即可续聊 |
+| 7 | 填入问题失败（发送键闸门超时） | 页面降级/发送键未出现。**脚本不重发**；检查后由 agent 决定 |
+| 8 | 发送未核实（12s 内没看到新 user-query） | 先检查浏览器/会话记录（必要时 `-Attach` 接管）；**不要自动重发** |
+| 9 | 生成超时且无回答 | 会话链接已记录；**不要自动重发**；检查会话后由 agent 决定 |
 | 10 | 已有讨论线程，拒绝新建 | 去掉 `-New` 重跑；确实要新线程才加 `-ForceNew` |
 | 11 | 发送前校验：页面不是锚定会话 | 标签被手动导航走了。不要 `-New`，用 `-ConvUrl` 指回原链接 |
 | 12 | 同一 session 已有进程在跑 | 等它跑完，**不要**并发/不要换 session 名绕开 |
@@ -476,6 +514,9 @@ Gemini 账号 x@y（u/0）| 当前模式: Neon高
 | 14 | 未找到/未登录目标账号 | 先在浏览器登录 Google 账号；多账号时用 `-Account` 指定 |
 | 15 | 新建讨论未确认首轮契约 | 先与用户核对背景/目标/约束/资料清单，再加 `-ScopeConfirmed` 重跑；一句话事实问答可加 `-SkipScopeConfirm` |
 | 16 | 网络/代理预检失败 | 打开 Clash Party、启用 TUN 模式，确认能直连 https://gemini.google.com/；可用 `-CheckNet` 单独诊断，临时跳过用 `-SkipNetworkCheck` |
+| 17 | `-SetMode` 后模式未确认 | 看 stderr 的 `picker=`；模型可能不可用/未 rollout，换回 `4 Neon` 或 `-ListModels` 查看可用项 |
+| 18 | 上次新建会话未确认（pending 标记） | **不要自动再建**。先检查浏览器里是否已发出/已回答；确认后 `-ClearPending` 或 `-ForceNew` |
+| 19 | Gemini 限流/额度耗尽 | **不要重试**；等额度恢复或由 agent 决定下一步 |
 
 ---
 
@@ -500,7 +541,7 @@ pwsh -File ...ask-gemini.ps1 -CheckNet     # 单独预检：OK → 0；失败 �
 - Windows + PowerShell 7
 - Clash Party / mihomo 运行中，且开启 **TUN 模式**（脚本每轮自动预检，可用 `-CheckNet` 单独检查）
 - Kimi WebBridge daemon 运行中（`kimi-webbridge start`）。地址**自动探测**
-- 已在 **Edge**（或 Chrome/Brave/Vivaldi）登录 Gemini；**界面语言为简体中文**
+- 已在 **Edge / Edge Beta**（或 Chrome/Brave/Vivaldi）登录 Gemini；**界面语言为简体中文或英文**（核心问答/模式双语；侧栏/上传/Deep Research 中文优先）。Edge Beta 的进程名同样是 `msedge`，脚本按前台 PID + Gemini 窗口标题选窗口，不会误激活 stable
 - **运行期间浏览器窗口会被脚本短暂激活**（Gemini 网页硬要求，见上文“操作现实”）
 - 支持后台执行的 harness（ZCode / openCode 等）；没有后台能力时，长问题请先提醒用户会占前台
 - ⚠️ daemon 扩展槽位只能被一个浏览器实例占用；出现 `slot held by` 日志时关掉多余实例
@@ -562,7 +603,8 @@ pwsh -File "<skill>\tools\verify-docs.ps1" -Roots <项目根>
 - 图像/视频上传不在本 skill 的自动化范围；Verilog `.v/.sv` 不在上传 accept 列表，建议改名为 `.txt`/`.md` 或走 `-ContextFile`
 - GitHub 仓库导入暂不做（授权/导入流程未验证）；先用 `-ContextFile` 或上传文件替代
 - Deep Research 是 UI 勾选模式，报告提取属于尽力而为；以网页端报告为准
-- **需简体中文界面**；英文界面暂未适配
+- **核心问答/模式支持简体中文和英文**；侧栏 `-ListChats`/`-Attach`、上传、Deep Research 的英文界面尚未完全适配
+- `4 Carbon`（英文 `Code & complex work`）在部分账号可见但可能无法真正选中（tier/rollout）；脚本会 exit 17 并保留当前 picker，默认仍用 `4 Neon`
 - **后台运行限制**：页面加载与交互需要“可见”；发送后的等待阶段可以后台
 - 模式复核是尽力而为：会话页在隐藏态加载时选择器可能不渲染 → 脚本沿用记录值并告警（会话创建时已确保过模式，且 Gemini 会话保持其自身模式）
 - Canvas/独立文档卡片只能读到正文摘要；脚本默认附加“直接正文回答，不要创建 Canvas”指令（`-NoCanvasGuard` 可关），但不能 100% 阻止

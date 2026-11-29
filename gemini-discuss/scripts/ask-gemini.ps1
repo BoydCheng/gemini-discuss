@@ -80,6 +80,12 @@
 .PARAMETER CheckNet
   只做网络/代理预检（mihomo 进程 + TUN 网卡 Up + 直连 Gemini 不提示地区不支持）。
   通过 exit 0，失败 exit 16。不碰浏览器。
+.PARAMETER SetMode
+  只设置/确认模型与思考档，不提问、不写文档。配合 -Session 复用该讨论标签，或 -ConvUrl 指定会话；
+  都不给时用当前 Gemini 标签/首页。成功输出 OK model=... thinking=... picker=...；未确认 exit 17。
+.PARAMETER ClearPending
+  清除“上次新建会话未确认”的 pending 标记。配合 -Session 使用；不带 -Question 时只清理并退出。
+  新建失败后不要盲目重跑；先检查浏览器里是否已发出/已回答，再决定 -ClearPending 或继续。
 .PARAMETER SkipNetworkCheck
   跳过每轮的代理/TUN 预检（已知网络正常时用；不建议默认）。
 .PARAMETER Background
@@ -116,6 +122,9 @@
   14  目标账号未就绪（浏览器里找不到 -Account 指定的 Google 账号）
   15  新建讨论未确认首轮契约（确认后加 -ScopeConfirmed，或一句话问答加 -SkipScopeConfirm）
   16  网络/代理预检失败（Clash Party 未运行 / TUN 未开 / 直连 Gemini 地区不支持）
+  17  -SetMode 后模式未确认（模型/思考档没有同时设置成功）
+  18  上次新建会话未确认（有 pending 标记）；先检查浏览器，再 -ClearPending 或 -ForceNew
+  19  Gemini 限流/额度耗尽；脚本不会自动重试，等额度恢复或由 agent 决定
 .EXAMPLE
   pwsh -File ask-gemini.ps1 -Question "请介绍Modbus" -Session modbus-101 -New -ScopeConfirmed -Title "Modbus 入门"
 .EXAMPLE
@@ -140,7 +149,9 @@ param(
   [switch]$ForceNew,
   [switch]$Status,
   [switch]$CheckNet,
+  [switch]$SetMode,
   [switch]$SkipNetworkCheck,
+  [switch]$ClearPending,
   [switch]$CloseExtras,
   [switch]$NoDedupe,
   [int]$TimeoutSec = 900,
@@ -179,8 +190,8 @@ $STATE_DIR  = if ($env:GEMINI_DISCUSS_STATE) { $env:GEMINI_DISCUSS_STATE } else 
 # 偏好列表：第一项给 -Model/-Thinking 参数覆盖；其余为自动降级顺序（越靠前越“深”）
 # 2026-11-29 UI：菜单 label 是用途（自动/日常帮助/更深入的分析），sublabel 才是模型名（4 Hydrogen/4 Neon）
 # 偏好按“模型名”匹配，不依赖菜单文案，改版后仍然可读。
-$MODEL_PREF    = @($Model, "4 Neon", "4 Argon", "3.1 Pro", "3.8 Flash", "3.5 Flash-Lite", "4 Hydrogen") | Where-Object { $_ } | Select-Object -Unique
-$THINKING_PREF = @($Thinking, "Deep Think", "高", "高点", "中", "中等", "低", "低点") | Where-Object { $_ } | Select-Object -Unique
+$MODEL_PREF    = @($Model, "4 Neon", "4 Carbon", "4 Argon", "3.1 Pro", "3.8 Flash", "3.5 Flash-Lite", "4 Hydrogen") | Where-Object { $_ } | Select-Object -Unique
+$THINKING_PREF = @($Thinking, "Deep Think", "高", "高点", "High", "中", "中等", "Medium", "低", "低点", "Low") | Where-Object { $_ } | Select-Object -Unique
 
 # ============================ 基础设施 ============================
 
@@ -337,7 +348,7 @@ function Get-AllStates {
   if (-not (Test-Path $STATE_DIR)) { return @() }
   $out = @()
   foreach ($f in (Get-ChildItem $STATE_DIR -Filter "*.json" -File -ErrorAction SilentlyContinue)) {
-    if ($f.Name -like "*.progress.json") { continue }   # 进度文件不是讨论状态
+    if ($f.Name -like "*.progress.json" -or $f.Name -like "*.pending.json") { continue }   # 进度/待确认标记不是讨论状态
     $raw = Read-Text $f.FullName
     if (-not $raw) { continue }
     try { $out += ($raw | ConvertFrom-Json) } catch { Write-Warning "state 文件解析失败，已跳过: $($f.Name)" }
@@ -561,14 +572,25 @@ public class Win32GemAct {
 "@
 }
 function Get-BrowserHwnd {
+  # 0) 前台窗口优先：Page.bringToFront 后，webbridge 所在浏览器（Edge / Edge Beta）应在前台。
+  #    Edge Beta 的进程名同样是 msedge，路径在 ...\Edge Beta\...，不能只按进程名判断。
+  try {
+    $fg = [Win32GemAct]::GetForegroundWindow()
+    if ($fg -ne [IntPtr]::Zero) {
+      $fgPid = 0
+      [void][Win32GemAct]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+      if ($fgPid -ne 0) {
+        $fp = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
+        if ($fp -and $fp.ProcessName -match 'msedge|chrome|brave|vivaldi' -and $fp.MainWindowTitle -like "*Gemini*") { return $fg }
+      }
+    }
+  } catch {}
+  # 1) 扫描所有 Chromium 窗口（msedge 同时覆盖 Edge 与 Edge Beta）
   foreach ($name in @('msedge', 'chrome', 'brave', 'vivaldi')) {
     $procs = Get-Process $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle }
     foreach ($proc in $procs) { if ($proc.MainWindowTitle -like "*Gemini*") { return $proc.MainWindowHandle } }
   }
-  foreach ($name in @('msedge', 'chrome', 'brave', 'vivaldi')) {
-    $proc = Get-Process $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | Select-Object -First 1
-    if ($proc) { return $proc.MainWindowHandle }
-  }
+  # 2) 不再回退到“任意 Edge 窗口”：Edge 与 Edge Beta 并存时会激活错窗口
   return [IntPtr]::Zero
 }
 function Force-ActivateBrowser {
@@ -633,7 +655,10 @@ $JS_STATE = @'
   const footer = lastMr ? lastMr.querySelector('.response-footer') : null;
   const footerCls = footer ? String(footer.className || '') : '';
   const rrc = lastMr ? lastMr.querySelector('.rrc-header .rrc-title') : null;
-  const stopNow = !!(document.querySelector('.stop-button') || document.querySelector('button[aria-label="停止回答"]'));
+  const stopNow = !!(document.querySelector('.stop-button') ||
+    document.querySelector('button[aria-label="停止回答"]') ||
+    document.querySelector('button[aria-label="Stop response"]') ||
+    document.querySelector('button[aria-label="Stop generating"]'));
   let email = null;
   for (const e of document.querySelectorAll('[aria-label*="Google"]')) {
     const al = e.getAttribute('aria-label') || '';
@@ -646,7 +671,7 @@ $JS_STATE = @'
     mr: mrs.length,
     ed: !!q,
     ready: !!(ia && ia.className.includes('children-ready')),
-    send: !!document.querySelector('button[aria-label="发送"]'),
+    send: !!(document.querySelector('button[aria-label="发送"]') || document.querySelector('button[aria-label="Send"]')),
     stop: stopNow,
     done: (mrs.length >= uqCount) && !stopNow && !!(footer && /(^|\s)complete(\s|$)/.test(footerCls)),
     hasFooter: !!footer,
@@ -667,6 +692,19 @@ function Get-PageState {
     if (-not $v) { return $null }
     return ($v | ConvertFrom-Json)
   } catch { return $null }
+}
+function Test-GeminiLimited {
+  # 只做“是否已经限流/额度耗尽”的判断，不重试、不发问。
+  param([string]$SessionName)
+  try {
+    $v = Eval-JS @'
+(() => {
+  const t = document.body.innerText || '';
+  return /you.?ve reached (your )?(daily )?limit|rate limit|too many requests|quota exceeded|请求过多|达到上限|已达上限|限流|稍后再试|try again later/i.test(t);
+})()
+'@ $SessionName
+    return ($v -eq $true)
+  } catch { return $false }
 }
 
 # ---------- 会话标签管理 ----------
@@ -833,7 +871,10 @@ $JS_MENU = @'
 '@
 $JS_OPEN_SUBMENU = @'
 (() => {
-  const t = [...document.querySelectorAll('gem-menu-item')].find(e => (e.querySelector('.label')?.textContent || '').trim() === '思考等级');
+  const t = [...document.querySelectorAll('gem-menu-item')].find(e => {
+    const l = (e.querySelector('.label')?.textContent || '').trim();
+    return l === '思考等级' || l === 'Thinking level';
+  });
   if (!t) { return false; }
   t.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
   t.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
@@ -875,7 +916,7 @@ function Get-MainMenuItems {
   param($Items)
   $out = @()
   foreach ($it in @($Items)) {
-    if ([string]$it.l -eq '思考等级') { break }
+    if ([string]$it.l -in @('思考等级', 'Thinking level')) { break }
     $out += $it
   }
   return $out
@@ -966,6 +1007,18 @@ function Select-MenuItem {
   }
   return $false
 }
+function Wait-PickerContains {
+  # 模型/思考档切换有时比 900ms 慢（尤其换模型家族）；轮询而不是只读一次
+  param([string]$SessionName, [string]$Key, [int]$Seconds = 8)
+  $needle = ($Key -replace '\s', '')
+  $dl = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $dl) {
+    $st = Get-PageState $SessionName
+    if ($st -and $st.picker -and (($st.picker -replace '\s', '') -like "*$needle*")) { return $st }
+    Start-Sleep -Milliseconds 500
+  }
+  return (Get-PageState $SessionName)
+}
 function Set-ModelPreference {
   # 选模型（主菜单项）。返回实际生效的模型名（如 "4 Neon"）或 $null。
   # 速度关键：picker 已包含目标模型 token 时直接返回，不打开菜单。
@@ -996,9 +1049,8 @@ function Set-ModelPreference {
     return $null
   }
   Send-Enter $SessionName
-  Start-Sleep -Milliseconds 900
-  $st = Get-PageState $SessionName
   $verifyKey = ($targetName -replace '^\d+(\.\d+)?\s*', '')
+  $st = Wait-PickerContains -SessionName $SessionName -Key $verifyKey -Seconds 8
   if ($st -and $st.picker -and (($st.picker -replace '\s', '') -like "*$verifyKey*")) { return $targetName }
   Write-Warning "模型设置后校验不通过（picker=$($st.picker)）"
   return $null
@@ -1009,19 +1061,43 @@ function Set-ThinkingPreference {
   $st0 = Get-PageState $SessionName
   $curNorm = if ($st0 -and $st0.picker) { ($st0.picker -replace '\s', '') } else { "" }
   $desired = $THINKING_PREF[0]
-  $desiredKey = ($desired -replace '\s', '')
-  if ($curNorm -like "*$desiredKey*") { return $desired }
+  $aliases = switch ($desired) {
+    '高' { @('高', 'High') }
+    '高点' { @('高点', 'High') }
+    '中' { @('中', 'Medium') }
+    '中等' { @('中等', 'Medium') }
+    '低' { @('低', 'Low') }
+    '低点' { @('低点', 'Low') }
+    'High' { @('High', '高') }
+    'Medium' { @('Medium', '中') }
+    'Low' { @('Low', '低') }
+    default { @($desired) }
+  }
+  foreach ($k in $aliases) {
+    $kn = ($k -replace '\s', '')
+    if ($kn -and $curNorm -like "*$kn*") { return $desired }
+  }
   if (-not (Open-ModePicker $SessionName)) { Write-Warning "模式选择器打不开，思考档保持现状"; return $null }
   Start-Sleep -Milliseconds 500
-  # 到「思考等级」父项（键盘导航需要前台）
+  # 到「思考等级 / Thinking level」父项（键盘导航需要前台）
   [void](Ensure-Foreground -WbSession $SessionName)
-  if (-not (Select-MenuItem $SessionName "思考等级")) {
-    Write-Warning "找不到「思考等级」项"
+  $menuAll = @(Get-MenuItems $SessionName)
+  $parentLabel = $null
+  foreach ($cand in @('思考等级', 'Thinking level')) {
+    if ($menuAll | Where-Object { [string]$_.l -eq $cand }) { $parentLabel = $cand; break }
+  }
+  if (-not $parentLabel) {
+    Write-Warning "找不到「思考等级 / Thinking level」项"
+    Close-ModePicker $SessionName
+    return $null
+  }
+  if (-not (Select-MenuItem $SessionName $parentLabel)) {
+    Write-Warning "导航到 '$parentLabel' 失败"
     Close-ModePicker $SessionName
     return $null
   }
   Send-Key $SessionName "ArrowRight" 39 700
-  $known = @('低', '中', '高', '低点', '中等', '高点', 'Deep Think')
+  $known = @('低', '中', '高', '低点', '中等', '高点', 'Low', 'Medium', 'High', 'Deep Think')
   $items = @(Get-MenuItems $SessionName | Where-Object { $_.vis -and ([string]$_.l -in $known) })
   if ($items.Count -eq 0) {
     # 键盘进入后子项仍不可见 → hover 兜底（只展开，不改选择）
@@ -1034,7 +1110,7 @@ function Set-ThinkingPreference {
   $targetLabel = [string]$target.l
   Write-Warning "设置思考档: $targetLabel"
   $a = Get-ActiveMenuItem $SessionName
-  if ($a -eq "思考等级" -or -not ($a -in $known)) {
+  if ($a -eq $parentLabel -or -not ($a -in $known)) {
     Send-Key $SessionName "ArrowRight" 39 500
     $a = Get-ActiveMenuItem $SessionName
     if (-not ($a -in $known)) { Send-Key $SessionName "ArrowDown" 40 400 }
@@ -1045,8 +1121,7 @@ function Set-ThinkingPreference {
     return $null
   }
   Send-Enter $SessionName
-  Start-Sleep -Milliseconds 900
-  $st = Get-PageState $SessionName
+  $st = Wait-PickerContains -SessionName $SessionName -Key $targetLabel -Seconds 8
   if ($st -and $st.picker -and (($st.picker -replace '\s', '') -like "*$($targetLabel -replace '\s','')*")) { return $targetLabel }
   Write-Warning "思考档设置后校验不通过（picker=$($st.picker)）"
   return $null
@@ -1164,7 +1239,7 @@ $JS_COPY_MD = @'
   const mrs = [...document.querySelectorAll('model-response')];
   const last = mrs.length ? mrs[mrs.length - 1] : null;
   if (!last) return '';
-  const btn = last.querySelector('button[aria-label="复制"]') || last.querySelector('button[aria-label*="复制"]');
+  const btn = last.querySelector('button[aria-label="复制"], button[aria-label="Copy"], button[aria-label*="复制"], button[aria-label*="Copy"]');
   if (!btn) return '';
 
   const clip = (typeof navigator !== 'undefined') ? navigator.clipboard : null;
@@ -1360,6 +1435,14 @@ if ($Status) {
           }
         }
       }
+      # 上次“新建会话”未确认：提示 agent 先检查，不要自动重跑
+      $pp = Join-Path $STATE_DIR "$($s.session).pending.json"
+      if (Test-Path $pp) {
+        $pd = $null
+        try { $pd = (Read-Text $pp) | ConvertFrom-Json } catch {}
+        $started = if ($pd -and $pd.startedAt) { [string]$pd.startedAt } else { '?' }
+        Write-Output ("{0,-22} {1,6}  {2,-19}  PENDING 上次新建未确认 started={3}" -f "", "", "", $started)
+      }
     }
   }
   # 新会话第一轮：state 还没写，但 progress 已经存在 → 也要能看到
@@ -1378,6 +1461,15 @@ if ($Status) {
       Write-Output ("{0,-22} {1,6}  {2,-19}  LAST ERROR: {3}" -f $pr.session, 0, $pr.updated, $pr.error)
     }
   }
+  # 新会话第一次尝试：state 还没有，但 pending 已存在
+  foreach ($pf in (Get-ChildItem $STATE_DIR -Filter "*.pending.json" -File -ErrorAction SilentlyContinue)) {
+    $pd = $null
+    try { $pd = (Read-Text $pf.FullName) | ConvertFrom-Json } catch {}
+    if (-not $pd -or -not $pd.session) { continue }
+    if ($knownSessions -contains [string]$pd.session) { continue }
+    $started = if ($pd.startedAt) { [string]$pd.startedAt } else { '?' }
+    Write-Output ("{0,-22} {1,6}  {2,-19}  PENDING 上次新建未确认 started={3}" -f $pd.session, 0, "-", $started)
+  }
   exit 0
 }
 
@@ -1391,6 +1483,97 @@ if ($CheckNet) {
   Write-Output ("FAIL: " + $r.reason)
   Write-Output "请打开 Clash Party、启用 TUN 模式，并确认能直接访问 https://gemini.google.com/。"
   exit 16
+}
+
+# ---- -ClearPending（不带问题：只清理“上次新建未确认”标记） ----
+if ($ClearPending -and -not $Question) {
+  if (-not $Session) { Fail 13 "-ClearPending 需要 -Session（要清理哪个讨论的 pending）" }
+  $pp = Join-Path $STATE_DIR "$Session.pending.json"
+  if (Test-Path $pp) {
+    Remove-Item $pp -Force -ErrorAction SilentlyContinue
+    Write-Output ("cleared: " + $pp)
+  } else {
+    Write-Output ("no pending: " + $pp)
+  }
+  exit 0
+}
+
+# ---- -SetMode（只设置/确认模型与思考档；不提问、不写文档） ----
+if ($SetMode) {
+  # 如果指定了讨论 session，先确认它没有在跑（避免抢它的发送/键盘焦点）
+  if ($Session) {
+    $lp = Join-Path $STATE_DIR "$Session.lock"
+    if (Test-Path $lp) {
+      $li = $null
+      try { $li = (Read-Text $lp) | ConvertFrom-Json } catch {}
+      if ($li -and $li.pid) {
+        $alive = $false
+        try { $alive = [bool](Get-Process -Id ([int]$li.pid) -ErrorAction Stop) } catch {}
+        if ($alive) { Fail 12 "讨论 '$Session' 正在跑（锁被 pid=$($li.pid) 持有）。等它跑完再设置模式。" }
+      }
+    }
+  }
+  if (-not (Acquire-Lock "mode")) { Fail 12 "另一个 -SetMode 进程正在运行，等它结束再试。" }
+
+  $modeSession = if ($Session) { "gem-$Session" } else { "gem-browse" }
+  $stateM = if ($Session) { Read-DiscussState $Session } else { $null }
+  $acctIdxM = -1
+  if ($stateM -and $null -ne $stateM.accountIndex) { $acctIdxM = [int]$stateM.accountIndex }
+  $acctEmailM = $Account
+  if (-not $acctEmailM -and $stateM -and $stateM.account) { $acctEmailM = [string]$stateM.account }
+  if ($Account) { $acctEmailM = $Account; $acctIdxM = -1 }
+  if ($Session -and -not $stateM -and -not $ConvUrl) {
+    Fail 13 "session '$Session' 没有 state；请加 -ConvUrl 指定要设置模式的会话，或去掉 -Session 用当前标签。"
+  }
+  $targetM = $ConvUrl
+  if (-not $targetM -and $stateM -and $stateM.convUrl) { $targetM = [string]$stateM.convUrl }
+  $groupM = "Gemini讨论：模式设置"
+  if ($stateM -and $stateM.groupTitle) { $groupM = [string]$stateM.groupTitle }
+
+  Connect-Daemon
+  Assert-GeminiNetwork
+  [void](Force-ActivateBrowser -Nuke -WbSession $modeSession)
+  $acctM = Ensure-Account -SessionName $modeSession -AcctIndex $acctIdxM -ExpectEmail $acctEmailM -Group $groupM
+  if (-not $acctM) { Fail 14 "浏览器里找不到目标账号（已扫描 u/0..u/4 与默认账号页）。" }
+  $script:WbSession = $modeSession
+  $script:ConvUrl = $null
+
+  if ($targetM) {
+    $canonM = Get-CanonicalConvUrl $targetM ([int]$acctM.index)
+    if (-not $canonM) { Fail 13 "-ConvUrl / state 里的会话链接不合法: $targetM" }
+    $script:ConvUrl = $canonM
+    $cidM = Get-ConvId $canonM
+    $stNow = Get-PageState $modeSession
+    $already = $stNow -and ((Get-ConvId ([string]$stNow.url)) -eq $cidM) -and $stNow.picker
+    if (-not $already) { Reload-Visible $modeSession $canonM -Group $groupM }
+    $stM = Wait-PageReady -SessionName $modeSession -Seconds 45
+    if (-not $stM -or (Get-ConvId ([string]$stM.url)) -ne $cidM) {
+      Fail 6 "会话 $canonM 打不开/地址不对（不要用 -New；检查浏览器是否能打开该链接）"
+    }
+  } else {
+    $stNow = Get-PageState $modeSession
+    if (-not $stNow -or -not $stNow.picker) {
+      Reload-Visible $modeSession (Get-HomeUrl ([int]$acctM.index)) -Group $groupM
+      [void](Wait-PageReady -SessionName $modeSession -Seconds 40)
+    }
+  }
+
+  $stP = Wait-PickerState -SessionName $modeSession -Seconds 25
+  if (-not $stP -or -not $stP.picker) { Fail 5 "模式选择器未渲染（页面可能在后台加载），请保持浏览器可见后重试。" }
+  $modelSet = Set-ModelPreference $modeSession
+  $thinkSet = Set-ThinkingPreference $modeSession
+  $stF = Get-PageState $modeSession
+  $pickerF = if ($stF) { [string]$stF.picker } else { "?" }
+  if (-not $modelSet -or -not $thinkSet) {
+    Write-Output ("FAIL: model={0} thinking={1} picker={2}" -f
+      $(if ($modelSet) { $modelSet } else { '?' }),
+      $(if ($thinkSet) { $thinkSet } else { '?' }), $pickerF)
+    Release-Lock
+    exit 17
+  }
+  Write-Output ("OK: model={0} thinking={1} picker={2}" -f $modelSet, $thinkSet, $pickerF)
+  Release-Lock
+  exit 0
 }
 
 # ---- 解析 session / 文档 / 锚点 ----
@@ -1484,7 +1667,8 @@ if ($ListModels) {
     }
   }
   [void](Force-ActivateBrowser -Nuke -WbSession $modelSession)
-  $acctM = Ensure-Account -SessionName $modelSession -AcctIndex $acctIndex -ExpectEmail $Account -Group $modelGroup
+  # 只读枚举：-Account 留空就自动检测当前标签账号（不要用讨论 state 的旧账号，避免账号切换后误判）
+  $acctM = Ensure-Account -SessionName $modelSession -AcctIndex -1 -ExpectEmail $Account -Group $modelGroup
   if (-not $acctM) { Fail 14 "浏览器里找不到目标账号（已扫描 u/0..u/4 与默认账号页）。请先在浏览器登录 Google 账号。" }
   [void](Wait-PageReady -SessionName $modelSession -Seconds 30)
   $stM = Wait-PickerState -SessionName $modelSession -Seconds 25
@@ -1493,7 +1677,7 @@ if ($ListModels) {
   if (-not $snap) { Fail 5 "模式菜单打不开（UI 可能改版）" }
   $items = @($snap.items)
   $models = @(Get-MainMenuItems $items)
-  $thinkKnown = @('低', '中', '高', '低点', '中等', '高点', 'Deep Think')
+  $thinkKnown = @('低', '中', '高', '低点', '中等', '高点', 'Low', 'Medium', 'High', 'Deep Think')
   $thinkItems = @($items | Where-Object { [string]$_.l -in $thinkKnown })
   $recModel = Find-MenuTarget $models $MODEL_PREF
   $recThink = Find-MenuTarget $thinkItems $THINKING_PREF
@@ -1722,6 +1906,7 @@ if (-not (Acquire-Lock $Session)) {
 }
 $script:ProgressPath = Join-Path $STATE_DIR "$Session.progress.json"
 $script:ProgressSession = $Session
+$pendingPath = Join-Path $STATE_DIR "$Session.pending.json"
 Write-RoundProgress -Phase "opening"
 Connect-Daemon
 Assert-GeminiNetwork
@@ -1742,6 +1927,29 @@ if ($script:ConvUrl -and $script:ConvUrl -notmatch '/u/\d+/') {
   $script:ConvUrl = Get-CanonicalConvUrl $script:ConvUrl $acctIndex
   $anchor = $script:ConvUrl
   Write-Warning "已补全账号索引: $anchor"
+}
+
+# ---- 新建会话的 pending 闸门（防止失败后重跑又开一条新会话） ----
+if ($creating -and $Question) {
+  if ($ClearPending) {
+    Remove-Item $pendingPath -Force -ErrorAction SilentlyContinue
+    Write-Warning "已清除 pending: $pendingPath"
+  }
+  if ((Test-Path $pendingPath) -and -not $ForceNew) {
+    Fail 18 @"
+上一次“新建会话”没有确认完成（pending: $pendingPath）。
+脚本不会自动再建一个新会话；请 agent 先检查浏览器里是否已经有本次问题/回答：
+  - 已发出 / 已回答：把结果收回来（必要时用 -Attach / -ConvUrl 或手工整理文档），再清理 pending。
+  - 未发出：确认后由 agent 决定是否加 -ClearPending 再跑一轮。
+  - 确实要放弃旧线程：加 -ForceNew（会归档旧锚点并覆盖 pending）。
+  - 只看标记：-Status（PENDING 行）。
+"@
+  }
+  $pendingObj = @{
+    session = $Session; phase = 'creating'; startedAt = (Get-Date).ToString("s")
+    docPath = $DocPath; title = $Title; pid = $PID
+  }
+  Write-Utf8 $pendingPath ($pendingObj | ConvertTo-Json -Compress)
 }
 
 # ---- 打开目标页面 ----
@@ -1830,32 +2038,22 @@ if (-not $modeActual) {
 $script:ProgressModel = $modeActual
 Write-Warning "模式确认: $modeActual"
 
-# ---- 填入 + 发送（含一次受控恢复） ----
+# ---- 填入 + 发送（不做自动重发；失败由 agent 检查后决定） ----
 
+if (Test-GeminiLimited $WB_SESSION) {
+  Fail 19 "Gemini 已显示限流/额度耗尽。脚本不会自动重试；等额度恢复或由 agent 决定下一步。"
+}
 $script:BaseUq = 0
 $st0 = Get-PageState $WB_SESSION
 if ($st0) { $script:BaseUq = [int]$st0.uq }
 
 function Try-SendRound {
-  param([string]$SessionName, [string]$TextValue, [switch]$AllowRecovery)
-  # 返回 @{ sent = $bool; st = (最新页面状态) }
+  param([string]$SessionName, [string]$TextValue)
+  # 返回 @{ sent = $bool; st = (最新页面状态) }。
+  # 不做自动重载/重发：失败的下一步由 agent 检查浏览器后决定，脚本不替它判断。
   [void](Ensure-Foreground)
   if (-not (Fill-Question $SessionName $TextValue)) { return @{ sent = $false; err = 'fill' } }
-  if (-not (Wait-SendButton $SessionName 25)) {
-    if (-not $AllowRecovery) { return @{ sent = $false; err = 'gate' } }
-    Write-Warning "发送键闸门超时（页面降级态），执行可见重载后重试…"
-    Reload-Visible $SessionName $script:ConvUrl -Group $script:GroupTitle
-    if ($script:Creating) {
-      [void](Wait-PageReady -SessionName $SessionName -Seconds 40)
-    } else {
-      [void](Wait-PageReady -SessionName $SessionName -Seconds 45 -MinUq $script:BaseUq)
-    }
-    $script:BaseUq = 0
-    $stx = Get-PageState $SessionName
-    if ($stx) { $script:BaseUq = [int]$stx.uq }
-    if (-not (Fill-Question $SessionName $TextValue)) { return @{ sent = $false; err = 'fill2' } }
-    if (-not (Wait-SendButton $SessionName 25)) { return @{ sent = $false; err = 'gate2' } }
-  }
+  if (-not (Wait-SendButton $SessionName 25)) { return @{ sent = $false; err = 'gate' } }
   Send-Enter $SessionName
   Start-Sleep -Milliseconds 1200
   # 核实发送：uq 是否 +1
@@ -1865,32 +2063,17 @@ function Try-SendRound {
     if ($st -and [int]$st.uq -gt $script:BaseUq) { return @{ sent = $true; st = $st } }
     Start-Sleep -Milliseconds 1200
   }
-  # DOM 未反映 → 可见重载后用会话记录核实（绝不盲发）
-  if (-not $AllowRecovery) { return @{ sent = $false; err = 'unverified' } }
-  Write-Warning "发送后 DOM 未更新，可见重载以核实（不盲重试）…"
-  $checkUrl = $script:ConvUrl
-  if ($script:Creating) {
-    try {
-      $hrefNow = Eval-JS "location.href" $SessionName
-      $cNow = Get-CanonicalConvUrl $hrefNow
-      if ($cNow) { $checkUrl = $cNow; $script:ConvUrl = $cNow; Write-Warning "已从地址栏捕获会话链接: $cNow" }
-    } catch {}
-  }
-  Reload-Visible $SessionName $checkUrl -Group $script:GroupTitle
-  $st = Wait-PageReady -SessionName $SessionName -Seconds 45 -MinUq ($script:BaseUq + 1)
-  if ($st -and [int]$st.uq -gt $script:BaseUq) { return @{ sent = $true; st = $st; viaReload = $true } }
-  return @{ sent = $false; err = 'unverified2' }
+  return @{ sent = $false; err = 'unverified' }
 }
 
 $script:Creating = $creating
 if ($creating) { $script:ConvUrl = Get-HomeUrl $acctIndex }
 
-$sendRes = Try-SendRound -SessionName $WB_SESSION -TextValue $QuestionText -AllowRecovery
-if (-not $sendRes.sent -and $sendRes.err -eq 'fill') { Fail 7 "填入问题失败（.ql-editor 不可用，可能是页面改版）" }
-if (-not $sendRes.sent -and $sendRes.err -eq 'gate') { Fail 7 "填入后发送键未出现（页面降级且恢复失败）——稍后重跑同一条命令即可" }
-if (-not $sendRes.sent -and $sendRes.err -eq 'fill2') { Fail 7 "恢复后填入问题仍失败" }
-if (-not $sendRes.sent -and $sendRes.err -eq 'gate2') { Fail 7 "恢复后发送键仍未出现——稍后重跑同一条命令即可" }
-if (-not $sendRes.sent) { Fail 8 "发送失败（已两次核实会话中没有新提问）。请检查浏览器状态后重跑；不要连续重试以免重复提问" }
+$sendRes = Try-SendRound -SessionName $WB_SESSION -TextValue $QuestionText
+if (-not $sendRes.sent -and $sendRes.err -eq 'fill') { Fail 7 "填入问题失败（.ql-editor 不可用，可能是页面改版）。不要盲重试；检查页面后由 agent 决定是否重跑。" }
+if (-not $sendRes.sent -and $sendRes.err -eq 'gate') { Fail 7 "填入后发送键未出现（页面可能降级）。不要盲重试；检查浏览器后由 agent 决定是否重跑。" }
+if (-not $sendRes.sent -and (Test-GeminiLimited $WB_SESSION)) { Fail 19 "Gemini 已显示限流/额度耗尽。脚本不会自动重试；等额度恢复或由 agent 决定下一步。" }
+if (-not $sendRes.sent) { Fail 8 "发送后 12s 内未核实到新提问。不要盲重试；先检查浏览器/会话记录（必要时 -Attach 接管），由 agent 决定下一步。" }
 
 # 发送成功：新建模式捕获会话链接
 if ($creating) {
@@ -1996,7 +2179,12 @@ if (-not $script:Answer) {
     if ($md) { $script:Answer = $md }
   }
 }
-if (-not $script:Answer) { Fail 9 "生成超时（$TimeoutSec s）且无可用回答；会话链接已记录，重跑同一命令即可续聊" }
+if (-not $script:Answer) {
+  if (Test-GeminiLimited $WB_SESSION) {
+    Fail 19 "Gemini 已显示限流/额度耗尽（生成超时）。脚本不会自动重试；等额度恢复或由 agent 决定下一步。"
+  }
+  Fail 9 "生成超时（$TimeoutSec s）且无可用回答；会话链接已记录。不要自动重发；先检查会话/浏览器，由 agent 决定下一步。"
+}
 
 # ---- 写文档 + 固化状态 ----
 
@@ -2031,6 +2219,10 @@ Write-DiscussState $Session (@{
   createdAt = $(if ($state -and $state.createdAt) { $state.createdAt } else { (Get-Date).ToString("s") })
   updatedAt = (Get-Date).ToString("s")
 })
+if ($creating -and (Test-Path $pendingPath)) {
+  Remove-Item $pendingPath -Force -ErrorAction SilentlyContinue
+  Write-Warning "已清除 pending（本轮新建已确认完成）"
+}
 
 Write-Warning "Q&A 已追加: $DocPath (Q$round) | 会话: $anchorFinal | 模式: $modeActual"
 Release-Lock

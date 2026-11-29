@@ -19,6 +19,8 @@
        T10 新讨论未确认契约          → 15
        T11 -ScopeConfirmed + daemon 不可达 → 3
        T12 -SkipScopeConfirm + daemon 不可达 → 3
+       T13 -SetMode + daemon 不可达 → 3
+       T14 -ClearPending 清理 pending → 0 且文件消失
   退出码 0 = 全 PASS。
 .EXAMPLE
   pwsh -File selftest.ps1
@@ -160,6 +162,16 @@ int add(int a,int b){return a+b;}
   # T12：显式跳过契约（事实问答）→ daemon 先失败 3
   $r = Invoke-Target -TargetArgs (@("-Question", "x", "-Session", "t12", "-DocPath", (Join-Path $tmpDocs "t12.md"), "-SkipScopeConfirm") + $deadDaemon) -Env $envMap
   Add-Result "T12 -SkipScopeConfirm + daemon 不可达 → 3" ($r.code -eq 3) "exit=$($r.code)"
+
+  # T13：-SetMode + 不可达 daemon → 3（不提问、不开浏览器）
+  $r = Invoke-Target -TargetArgs (@("-SetMode", "-SkipNetworkCheck") + $deadDaemon) -Env $envMap
+  Add-Result "T13 -SetMode + daemon 不可达 → 3" ($r.code -eq 3) "exit=$($r.code)"
+
+  # T14：-ClearPending 只清理 pending，不碰浏览器
+  $pendingPath = Join-Path $tmpState "t14.pending.json"
+  [System.IO.File]::WriteAllText($pendingPath, '{"session":"t14","phase":"creating","startedAt":"2026-11-30T00:00:00","pid":1}', (New-Object System.Text.UTF8Encoding($false)))
+  $r = Invoke-Target -TargetArgs @("-ClearPending", "-Session", "t14") -Env $envMap
+  Add-Result "T14 -ClearPending 清理 pending → 0 且文件消失" ($r.code -eq 0 -and -not (Test-Path $pendingPath)) "exit=$($r.code)"
 } finally {
   Pop-Location
   Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

@@ -40,6 +40,20 @@
 - 选择模型：打开菜单 → 键盘导航到目标主标签（如 `更深入的分析`）→ Enter。
 - 选择思考档：打开菜单 → 导航到 `思考等级` → ArrowRight → 下移到 `高` → Enter。
 
+### 2.1 英文界面（同一套 DOM，2026-11 实测）
+
+| 项 | 英文标签 |
+|---|---|
+| picker | `Neon` / `Neon High`；aria `Open mode picker, currently Neon High` |
+| 模型项 | `Auto` / `Everyday help`(4 Hydrogen) / `Deeper analysis`(4 Neon) / `Code & complex work`(4 Carbon) |
+| 思考父项 | `Thinking level`（对应中文「思考等级」） |
+| 思考档 | `Low` / `Medium` / `High`（对应 低/中/高） |
+| 发送 / 停止 / 复制 | `Send` / `Stop response` / `Copy` |
+
+- 脚本已加中英双语 fallback：模型按 sublabel 模型名匹配；思考档 `高↔High`、`中↔Medium`、`低↔Low`；父项自动识别 `思考等级`/`Thinking level`。
+- `4 Carbon` 在英文账号可见；实测某账号选择后 picker 仍是 `NeonHigh`（可见但未真正切换，疑似 tier/rollout）。默认仍是 `4 Neon`；`-Model "4 Carbon"` 失败会 exit 17 并保留当前 picker。
+- `-SetMode` 不带 `-Session`/`-ConvUrl` 时复用 `gem-browse` 公共标签；带 `-Session` 复用讨论标签。
+
 ## 3. 输入与发送
 
 | 项 | 结论 |
@@ -87,6 +101,7 @@
 ## 6. 其他事实
 
 - Kimi WebBridge 扩展装在 **Edge**（`%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\Extensions\` 下）
+- **Edge Beta 也支持**：进程名同样是 `msedge.exe`，路径在 `...\Edge Beta\Application\msedge.exe`；扩展目录在 `%LOCALAPPDATA%\Microsoft\Edge Beta\User Data\Default\Extensions\`。窗口选择必须按 **前台 PID + 标题含 Gemini**，不能只按进程名，否则 Edge stable/Beta 并存时会激活错窗口
 - webbridge `fill` 的 contenteditable 实现 = focus + 全选 + `execCommand('insertText')`（回退 textContent+input 事件）
 - 通过 webbridge `cdp` 可用：`Runtime.evaluate`、`Page.bringToFront`、`Input.dispatchKeyEvent`、`Input.dispatchMouseEvent`、`Input.insertText`
 - `Browser.getWindowForTarget` 不可用（扩展侧不支持浏览器级方法）
