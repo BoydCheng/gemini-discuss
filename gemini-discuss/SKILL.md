@@ -94,7 +94,7 @@ pwsh -File <skill>\scripts\ask-gemini.ps1 -Status
                   pwsh -File <skill>\scripts\ask-gemini.ps1 -ListModels
 ③ 已有该话题 →    续聊：不带 -New，带上原 -Session 与 -DocPath
 ④ 确实是新话题 →  先本地核对 + 与用户确认一次“讨论契约” → 新建：-New -ScopeConfirmed
-⑤ 要接管“已存在的某条对话” → -ListChats 找 → -Attach 挂回来
+⑤ 要接管“已存在的某条对话” → -ListChats 找 → -BindChat 挂回来
 ```
 
 **判断“是不是新话题”的标准**：同一个讨论线（同一份文档、同一批上下文）→ 同一个话题。只是“换个问法/再深入一点”→ 仍然是同一个话题 → **继续追问，不要 -New**。
@@ -227,7 +227,7 @@ Verilog 提问的最小结构示例：
 |---|---|
 | 短片段（< ~200 行） | 直接 `-Context "..."`，或贴进 `-Question` |
 | 多个完整相关文件 | `-ContextFile "a.v","b.v","if.md"`；脚本完整读入、按扩展名加围栏，总长 ≤ `-MaxContextChars` |
-| 超长文件 / 整个文件夹 / 多资源 | 用 Gemini UI 的「上传和工具 → 上传文件 / 上传文件夹」；或用 computer use 操作原生文件对话框。上传完成后再 `-Attach <convUrl>` 对该会话发问 |
+| 超长文件 / 整个文件夹 / 多资源 | 用 Gemini UI 的「上传和工具 → 上传文件 / 上传文件夹」；或用 computer use 操作原生文件对话框。上传完成后再 `-BindChat <convUrl>` 对该会话发问 |
 | GitHub 仓库 | **暂不做**（授权/导入流程未验证；先用 `-ContextFile` 或上传文件替代） |
 
 > **脚本不能自动点文件对话框**：webbridge 的 `DOM.setFileInputFiles` 被扩展拒绝（`Not allowed`），合成 drop 也不被 Gemini 接收。不要在这上面绕；用 UI/computer use 上传，脚本负责发问与落档。
@@ -240,7 +240,20 @@ Verilog 提问的最小结构示例：
 2. 用 computer use 操作浏览器：`上传和工具 → 上传文件`；在 Windows 文件对话框里输入完整路径（多个文件用引号分隔，如 `"a.v" "b.v"`）→ Enter。
 3. 等附件 chip 出现（文件名），确认上传完成。
 4. 取当前会话 URL（webbridge `evaluate location.href`），或 `-ListChats` 找标题。
-5. `ask-gemini.ps1 -Attach <convUrl> -Question "..." -ScopeConfirmed` —— 脚本会在该会话里发问，附件保留。
+5. `ask-gemini.ps1 -BindChat <convUrl> -Question "..." -ScopeConfirmed` —— 脚本会在该会话里发问，附件保留。
+
+### 图片 / 截图（手动粘贴）
+
+脚本不自动上传图片（`DOM.setFileInputFiles` 被扩展拒绝）。带图提问用：
+
+```powershell
+pwsh -File ...ask-gemini.ps1 -Session img-review -Question "请看这张波形，指出异常" -PauseBeforeSend 60 -Progress
+```
+
+- 脚本先把文字填进输入框，然后留 60 秒；你在这段时间里到浏览器输入框 **Ctrl+V 粘贴截图/图片**，到时脚本自动发送。
+- 推荐用 `-PauseBeforeSend`：先填文字、再粘贴，避免 `fill` 选中全文时影响已有附件。
+- 图片上传完成前发送键可能不出现；脚本的发送键闸门会等（最多 25s）。
+- 脚本不会识别图片内容，也不会检查粘贴是否成功；发送后由 agent 检查会话记录/回答。
 
 ### Deep Research
 
@@ -252,7 +265,7 @@ Verilog 提问的最小结构示例：
   3. 等它生成**研究方案**（含「研究网站 / 分析结果 / 生成报告」，可能 1–3 分钟）。
   4. 点方案里的 **「开始研究」**（会发送一条“开始研究”消息，模型回“很好。”后开始）；页面显示“正在研究 N 个网站…”。
   5. 等报告：进度会从“正在研究 N 个网站…”转为“正在撰写您的报告…”，分钟级后侧栏标题变成“<主题>调研报告”，报告在同一会话里。
-- **脚本边界**：普通 `ask-gemini.ps1` **不会**自动点「开始研究」，也不保证能等到/提取报告；报告完成后在 `deep-research-immersive-panel`（不在 `model-response .markdown` 里），优先用网页端「分享和导出」或从该面板读取。Deep Research 目前按“UI/computer use 辅助 + 网页端读报告”使用；后续追问用 `-Attach` 挂回该会话。
+- **脚本边界**：普通 `ask-gemini.ps1` **不会**自动点「开始研究」，也不保证能等到/提取报告；报告完成后在 `deep-research-immersive-panel`（不在 `model-response .markdown` 里），优先用网页端「分享和导出」或从该面板读取。Deep Research 目前按“UI/computer use 辅助 + 网页端读报告”使用；后续追问用 `-BindChat` 挂回该会话。
 - **Research brief 模板**：
   ```markdown
   ## 研究问题
@@ -316,7 +329,7 @@ pwsh -File "$env:USERPROFILE\.agents\skills\gemini-discuss\scripts\ask-gemini.ps
 > pwsh -File ...ask-gemini.ps1 -Question $q -Session ...
 > ```
 
-## 接管“已存在的对话”（-ListChats / -Attach）
+## 接管“已存在的对话”（-ListChats / -BindChat）
 
 ```powershell
 # ① 列出账号里的会话（只读，不提问、不改文档）
@@ -324,8 +337,8 @@ pwsh -File ...\ask-gemini.ps1 -ListChats -Limit 30
 #    输出：标题 / 会话 id /（若已锚定）← 已锚定: <session>
 
 # ② 挂到某个讨论（标题关键字 / 完整链接 / 裸 id 都行）
-pwsh -File ...\ask-gemini.ps1 -Attach "RK3399读取优化建议" -Session rigol-perf
-pwsh -File ...\ask-gemini.ps1 -Attach <conversationId> -Session rigol-perf
+pwsh -File ...\ask-gemini.ps1 -BindChat "RK3399读取优化建议" -Session rigol-perf
+pwsh -File ...\ask-gemini.ps1 -BindChat <conversationId> -Session rigol-perf
 ```
 
 - **不带 `-Question` = 只绑定**：写好 state 与文档标记后退出（stdout 输出该会话链接）
@@ -405,10 +418,10 @@ pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thi
 | **完成信号是最后一条 `model-response` 的 `.response-footer.complete`** | 脚本优先等 `complete`；只有“确实看到停止按钮并消失”或旧 UI 无 footer 时才按文本稳定兜底 |
 | **可能生成 Canvas / 独立文档卡片**（`model-response .rrc-title`） | 脚本只读得到对话正文摘要；脚本默认在问题末尾附加“直接正文回答，不要创建 Canvas”指令（`-NoCanvasGuard` 可关）。若仍出现，脚本会告警并在文档里加注 |
 | **每条回答有「复制」按钮**（`button[aria-label="复制"]`） | 它的 clipboard payload 同时含 `text/html` 与 `text/plain`，**plain 部分就是 Markdown**（表格/代码围栏/公式保真）。脚本接管 `navigator.clipboard.write` 截取，不写系统剪贴板 |
-| 侧栏会话列表折叠时不渲染；展开动作（点「主菜单」）在隐藏态也有效 | `-ListChats` / `-Attach` 先自动展开侧栏 |
+| 侧栏会话列表折叠时不渲染；展开动作（点「主菜单」）在隐藏态也有效 | `-ListChats` / `-BindChat` 先自动展开侧栏 |
 | 后台运行 vs 前台 | **等待生成可以完全后台**（实测：发送成功后最小化窗口，回答照常写入 DOM 并完成）；只有**打开页面 / 设置模式 / 按下发送**三个短时刻需要前台 |
 
-**界面语言：核心问答与模型/思考档支持简体中文和英文。** 发送键、停止按钮、复制按钮、模式菜单都有中英双语 fallback；侧栏 `-ListChats`/`-Attach`、上传、Deep Research 仍按中文标签，英文界面未完全适配。
+**界面语言：核心问答与模型/思考档支持简体中文和英文。** 发送键、停止按钮、复制按钮、模式菜单都有中英双语 fallback；侧栏 `-ListChats`/`-BindChat`、上传、Deep Research 仍按中文标签，英文界面未完全适配。
 
 ---
 
@@ -445,7 +458,7 @@ pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thi
 
 | 参数 | 说明 |
 |---|---|
-| `-Question` | 问题正文（必填，除非 `-Status`/`-ListModels`/`-ListChats`/`-Attach`） |
+| `-Question` | 问题正文（必填，除非 `-Status`/`-ListModels`/`-ListChats`/`-BindChat`） |
 | `-Session` | 讨论 slug。不传时：有 `-DocPath` 就从文档名推导；否则复用当前工作区**最近用过**的讨论 |
 | `-DocPath` | Q&A 文档。不传时优先复用 state 里记录的（跨天不拆文件） |
 | `-Title` | 文档标题（仅首轮写入；之后从 state 粘住，别改） |
@@ -468,9 +481,10 @@ pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thi
 | `-MaxContextChars` | 结构化提问总长度上限，默认 120000 |
 | `-NoCanvasGuard` | 关闭默认附加的“直接正文回答，不要创建 Canvas”指令（一般不需要） |
 | `-Progress` | 后台运行时向 stderr 输出心跳；stdout 仍只有回答全文 |
+| `-PauseBeforeSend` | 填入问题后等待 N 秒再发送；用于手动 Ctrl+V 粘贴图片/附件（默认 0） |
 | `-ProgressSec` | 心跳间隔秒数，默认 20 |
 | `-ListChats` | **只读**列出账号侧栏会话（标题 / id / 本地锚定情况） |
-| `-Attach` | 把**已存在的会话**挂到当前讨论：标题关键字、完整链接或裸 id。不带 `-Question` 时只绑定 |
+| `-BindChat` | 把**已存在的会话**挂到当前讨论：标题关键字、完整链接或裸 id。不带 `-Question` 时只绑定 |
 | `-Limit` | `-ListChats` 显示条数，默认 30 |
 | `-Account` | 目标 Google 账号 email。**留空 = 自动检测当前登录账号**（默认）；多账号时指定 |
 | `-Model` | 首选模型，默认 `4 Neon`；可写模型名或菜单标签 |
@@ -489,10 +503,10 @@ pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thi
 
 - **脚本只是工具**：发送/页面失败时，它只返回退出码和 stderr 证据，**不自动重载、不重发、不重开新会话**。下一步由 agent 检查浏览器/会话记录后决定。
 - **新建会话 pending**：新建失败会留下 `state\<session>.pending.json`；再次新建会 `exit 18`，不会又开一条。检查后由 agent 决定：
-  - 已发出/已回答 → 收结果（`-Attach`/`-ConvUrl` 或手工整理），再清理；
+  - 已发出/已回答 → 收结果（`-BindChat`/`-ConvUrl` 或手工整理），再清理；
   - 未发出 → 由 agent 决定 `-ClearPending` 后是否再跑一轮；
   - 放弃旧线程 → `-ForceNew`。
-- **发送失败 7/8/9**：先 `-Status` / `-ListChats` / 浏览器核对；必要时 `-Attach` 接管原会话，不要自动重跑。
+- **发送失败 7/8/9**：先 `-Status` / `-ListChats` / 浏览器核对；必要时 `-BindChat` 接管原会话，不要自动重跑。
 - `-MaxRecover` 只用于“标签丢了，按 convUrl 重开标签”，**不是发送重试**。
 
 ## 退出码表（脚本真实会返回的；**按表行动，不要自己猜**）
@@ -504,7 +518,7 @@ pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thi
 | 5 | 页面未就绪（登录墙/加载失败/改版） | 检查浏览器；脚本不自动重试，由 agent 决定是否下一轮 |
 | 6 | 有锚点但打不开会话页 / 会话为空 | **不要 `-New`**。先 `-Status` 看链接；确认浏览器能打开该链接 |
 | 7 | 填入问题失败（发送键闸门超时） | 页面降级/发送键未出现。**脚本不重发**；检查后由 agent 决定 |
-| 8 | 发送未核实（12s 内没看到新 user-query） | 先检查浏览器/会话记录（必要时 `-Attach` 接管）；**不要自动重发** |
+| 8 | 发送未核实（12s 内没看到新 user-query） | 先检查浏览器/会话记录（必要时 `-BindChat` 接管）；**不要自动重发** |
 | 9 | 生成超时且无回答 | 会话链接已记录；**不要自动重发**；检查会话后由 agent 决定 |
 | 10 | 已有讨论线程，拒绝新建 | 去掉 `-New` 重跑；确实要新线程才加 `-ForceNew` |
 | 11 | 发送前校验：页面不是锚定会话 | 标签被手动导航走了。不要 `-New`，用 `-ConvUrl` 指回原链接 |
@@ -589,7 +603,7 @@ pwsh -File "<skill>\tools\selftest.ps1"
 pwsh -File "<skill>\tools\verify-docs.ps1" -Roots <项目根>
 ```
 
-**AI 不要“顺手改脚本”**：优先用现有参数（`-Status` / `-ListModels` / `-ListChats` / `-Attach` / `-ConvUrl` / `-ForceNew` / `-CloseExtras` / `-DryRun`）解决问题。
+**AI 不要“顺手改脚本”**：优先用现有参数（`-Status` / `-ListModels` / `-ListChats` / `-BindChat` / `-ConvUrl` / `-ForceNew` / `-CloseExtras` / `-DryRun`）解决问题。
 确需改代码时，改完**必须**跑 `selftest.ps1` 且全部 PASS 才算完成。
 
 **验证纪律**：不要拿“它记不记得上文”当证据（网页端有对话记忆）；这一轮是否落进目标会话，以 URL 锚点 + 会话记录（user-query 计数）为准。
@@ -597,11 +611,11 @@ pwsh -File "<skill>\tools\verify-docs.ps1" -Roots <项目根>
 ## 限制
 
 - 依赖 Gemini 网页 DOM：`.ql-editor`（输入）、`button[aria-label="发送"]`、`button[aria-label="停止回答"]`、`model-response`、`.response-footer.complete`、`button.input-area-switch`（模式）。UI 改版时需同步更新脚本与 UI 事实笔记（`notes\ui-facts.md`）
-- 脚本本身**不做文件上传**：webbridge 的 `DOM.setFileInputFiles` 被扩展拒绝（`Not allowed`），合成 drop 也不被接收。长代码/多文件用「上传文件/上传文件夹」UI（可配合 computer use）上传后再 `-Attach`，或用 `-ContextFile`
+- 脚本本身**不做文件上传**：webbridge 的 `DOM.setFileInputFiles` 被扩展拒绝（`Not allowed`），合成 drop 也不被接收。长代码/多文件用「上传文件/上传文件夹」UI（可配合 computer use）上传后再 `-BindChat`，或用 `-ContextFile`
 - 图像/视频上传不在本 skill 的自动化范围；Verilog `.v/.sv` 不在上传 accept 列表，建议改名为 `.txt`/`.md` 或走 `-ContextFile`
 - GitHub 仓库导入暂不做（授权/导入流程未验证）；先用 `-ContextFile` 或上传文件替代
 - Deep Research 是 UI 勾选模式，报告提取属于尽力而为；以网页端报告为准
-- **核心问答/模式支持简体中文和英文**；侧栏 `-ListChats`/`-Attach`、上传、Deep Research 的英文界面尚未完全适配
+- **核心问答/模式支持简体中文和英文**；侧栏 `-ListChats`/`-BindChat`、上传、Deep Research 的英文界面尚未完全适配
 - `4 Carbon`（英文 `Code & complex work`）在部分账号可见但可能无法真正选中（tier/rollout）；脚本会 exit 17 并保留当前 picker，默认仍用 `4 Neon`
 - **后台运行限制**：页面加载与交互需要“可见”；发送后的等待阶段可以后台
 - 模式复核是尽力而为：会话页在隐藏态加载时选择器可能不渲染 → 脚本沿用记录值并告警（会话创建时已确保过模式，且 Gemini 会话保持其自身模式）

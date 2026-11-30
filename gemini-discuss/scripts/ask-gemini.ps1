@@ -52,8 +52,8 @@
   webbridge daemon 地址。留空 = 自动探测（daemon.addr → 默认 http://127.0.0.1:10086）。
 .PARAMETER ListChats
   只读：列出 Gemini 账号里的会话（标题 / 会话 id / 本地锚定情况）。不提问、不改文档。
-.PARAMETER Attach
-  把“已存在的会话”挂到当前讨论：给标题关键字（模糊匹配）或直接给 /app/<id>。
+.PARAMETER BindChat
+  把“已存在的 Gemini 会话”挂到当前讨论：给标题关键字、完整链接或裸 id。
   配合 -Session/-DocPath 使用；不带 -Question 时只做绑定不发问。
 .PARAMETER Limit
   -ListChats 显示多少条，默认 30。
@@ -101,6 +101,9 @@
 .PARAMETER NoCanvasGuard
   关闭默认附加的“请直接在对话正文回答，不要创建 Canvas / 独立文档”指令。
   默认开启：Canvas 正文不在 .markdown 里，脚本只能读到摘要。
+.PARAMETER PauseBeforeSend
+  填入问题后、发送前的等待秒数，默认 0。用于手动粘贴图片/附件：脚本在输入框填好文字后，
+  留出这个窗口让你在浏览器里 Ctrl+V 粘贴；到时自动发送。脚本不会自动上传图片，也不会重试。
 .PARAMETER Progress
   后台运行时向 stderr 输出心跳（stdout 仍只有回答全文）；同时写 state\<session>.progress.json 供 -Status 查看。
 .PARAMETER ProgressSec
@@ -157,7 +160,7 @@ param(
   [int]$MaxRecover = 2,
   [string]$Daemon = "",
   [switch]$ListChats,
-  [string]$Attach = "",
+  [string]$BindChat = "",
   [int]$Limit = 30,
   [string]$Account = "",
   [string]$Model = "4 Neon",
@@ -173,6 +176,7 @@ param(
   [string]$Expect = "",
   [int]$MaxContextChars = 120000,
   [switch]$NoCanvasGuard,
+  [int]$PauseBeforeSend = 0,
   [switch]$Progress,
   [int]$ProgressSec = 20
 )
@@ -1297,7 +1301,7 @@ function Get-AnswerText {
   return (Get-LastAnswerMarkdown $SessionName)
 }
 
-# ============================ -ListChats / -Attach ============================
+# ============================ -ListChats / -BindChat ============================
 
 function Get-SidebarChats {
   param([string]$SessionName, [int]$LimitN = 30)
@@ -1564,8 +1568,8 @@ if ($SetMode) {
 
 # ---- 解析 session / 文档 / 锚点 ----
 
-if (-not $Question -and -not $CloseExtras -and -not $Attach -and -not $ListChats -and -not $ListModels) {
-  Fail 13 "-Question 必填（或改用 -Status / -ListModels / -ListChats / -Attach / -CloseExtras）"
+if (-not $Question -and -not $CloseExtras -and -not $BindChat -and -not $ListChats -and -not $ListModels) {
+  Fail 13 "-Question 必填（或改用 -Status / -ListModels / -ListChats / -BindChat / -CloseExtras）"
 }
 
 function Get-SlugFromDoc {
@@ -1732,16 +1736,16 @@ if ($ListChats) {
     Write-Output ("{0,-40} {1}{2}" -f $t, $c.id, $mark)
   }
   Write-Output ""
-  Write-Output "想接管其中某条：ask-gemini.ps1 -Attach <标题关键字 或 会话id> -Session <你的讨论slug>"
+  Write-Output "想接管其中某条：ask-gemini.ps1 -BindChat <标题关键字 或 会话id> -Session <你的讨论slug>"
   exit 0
 }
 
-# ---- -Attach 解析（标题关键字 / 裸 id / 链接 → ConvUrl） ----
-if ($Attach) {
-  $aid = Get-ConvId $Attach
-  if (-not $aid -and $Attach -match '^[0-9a-f]{8,}$') { $aid = $Attach }
+# ---- -BindChat 解析（标题关键字 / 裸 id / 链接 → ConvUrl） ----
+if ($BindChat) {
+  $aid = Get-ConvId $BindChat
+  if (-not $aid -and $BindChat -match '^[0-9a-f]{8,}$') { $aid = $BindChat }
   if ($aid) {
-    Write-Warning "Attach: 直接使用给出的会话 id $aid"
+    Write-Warning "BindChat: 直接使用给出的会话 id $aid"
   } else {
     Connect-Daemon
     Assert-GeminiNetwork
@@ -1759,15 +1763,15 @@ if ($Attach) {
       [void](Ensure-SidebarOpen -SessionName $SCAN_SESSION)
       $chats = Wait-SidebarChats -SessionName $SCAN_SESSION -Seconds 50 -MinCount 1
     }
-    $hits = @($chats | Where-Object { $_.title -and $_.title -like "*$Attach*" })
-    if ($hits.Count -eq 0) { Fail 13 "侧栏没有标题包含 '$Attach' 的会话。先跑 -ListChats 看列表，或直接给 /app/<id>" }
+    $hits = @($chats | Where-Object { $_.title -and $_.title -like "*$BindChat*" })
+    if ($hits.Count -eq 0) { Fail 13 "侧栏没有标题包含 '$BindChat' 的会话。先跑 -ListChats 看列表，或直接给 /app/<id>" }
     if ($hits.Count -gt 1) {
-      Write-Output "标题 '$Attach' 匹配到 $($hits.Count) 条，请给更精确的关键字或直接给 id："
+      Write-Output "标题 '$BindChat' 匹配到 $($hits.Count) 条，请给更精确的关键字或直接给 id："
       foreach ($h in $hits) { Write-Output ("  {0}  {1}" -f $h.id, $h.title) }
-      Fail 13 "Attach 目标不唯一"
+      Fail 13 "BindChat 目标不唯一"
     }
     $aid = $hits[0].id
-    Write-Warning "Attach: '$Attach' → $($hits[0].title)  [$aid]"
+    Write-Warning "BindChat: '$BindChat' → $($hits[0].title)  [$aid]"
   }
   $ConvUrl = Get-CanonicalConvUrl ("https://gemini.google.com/app/" + $aid) $acctIndex
 }
@@ -1831,9 +1835,9 @@ Write-Warning "session=$Session | 文档=$DocPath"
 Write-Warning "账号=$(if ($acctEmail) { $acctEmail } else { '自动检测（浏览器当前登录）' }) | 首选模式=$($MODEL_PREF[0]) + $($THINKING_PREF[0])"
 Write-Warning ("模式=" + $(if ($creating) { "新建会话线程" } else { "续聊（锚点来自$anchorSrc）" }) + $(if ($anchor) { " | $anchor" } else { "" }))
 
-# ---- -Attach 纯绑定 ----
-if ($Attach -and -not $Question) {
-  if (-not $anchor) { Fail 13 "-Attach 已解析但没拿到有效锚点" }
+# ---- -BindChat 纯绑定 ----
+if ($BindChat -and -not $Question) {
+  if (-not $anchor) { Fail 13 "-BindChat 已解析但没拿到有效锚点" }
   $hist = @(); if ($state -and $state.convHistory) { $hist = @($state.convHistory) }
   if ($state -and $state.convUrl) {
     $oc = Get-CanonicalConvUrl $state.convUrl
@@ -1908,7 +1912,7 @@ $acctEmail = [string]$acct.email
 $acctIndex = [int]$acct.index
 Write-Warning "账号确认: $acctEmail（u/$acctIndex）"
 
-# 补全账号索引到会话 URL（Attach/裸 id 场景可能缺 /u/N）
+# 补全账号索引到会话 URL（BindChat/裸 id 场景可能缺 /u/N）
 if ($script:ConvUrl -and $script:ConvUrl -notmatch '/u/\d+/') {
   $script:ConvUrl = Get-CanonicalConvUrl $script:ConvUrl $acctIndex
   $anchor = $script:ConvUrl
@@ -1925,7 +1929,7 @@ if ($creating -and $Question) {
     Fail 18 @"
 上一次“新建会话”没有确认完成（pending: $pendingPath）。
 脚本不会自动再建一个新会话；请 agent 先检查浏览器里是否已经有本次问题/回答：
-  - 已发出 / 已回答：把结果收回来（必要时用 -Attach / -ConvUrl 或手工整理文档），再清理 pending。
+  - 已发出 / 已回答：把结果收回来（必要时用 -BindChat / -ConvUrl 或手工整理文档），再清理 pending。
   - 未发出：确认后由 agent 决定是否加 -ClearPending 再跑一轮。
   - 确实要放弃旧线程：加 -ForceNew（会归档旧锚点并覆盖 pending）。
   - 只看标记：-Status（PENDING 行）。
@@ -2036,6 +2040,10 @@ function Try-SendRound {
   # 不做自动重载/重发：失败的下一步由 agent 检查浏览器后决定，脚本不替它判断。
   [void](Ensure-Foreground)
   if (-not (Fill-Question $SessionName $TextValue)) { return @{ sent = $false; err = 'fill' } }
+  if ($PauseBeforeSend -gt 0) {
+    Write-Warning "已填入问题。请在浏览器输入框 Ctrl+V 粘贴图片/附件；$PauseBeforeSend 秒后发送（不会重试）。"
+    Start-Sleep -Seconds $PauseBeforeSend
+  }
   if (-not (Wait-SendButton $SessionName 25)) { return @{ sent = $false; err = 'gate' } }
   Send-Enter $SessionName
   Start-Sleep -Milliseconds 1200
@@ -2055,7 +2063,7 @@ if ($creating) { $script:ConvUrl = Get-HomeUrl $acctIndex }
 $sendRes = Try-SendRound -SessionName $WB_SESSION -TextValue $QuestionText
 if (-not $sendRes.sent -and $sendRes.err -eq 'fill') { Fail 7 "填入问题失败（.ql-editor 不可用，可能是页面改版）。不要盲重试；检查页面后由 agent 决定是否重跑。" }
 if (-not $sendRes.sent -and $sendRes.err -eq 'gate') { Fail 7 "填入后发送键未出现（页面可能降级）。不要盲重试；检查浏览器后由 agent 决定是否重跑。" }
-if (-not $sendRes.sent) { Fail 8 "发送后 12s 内未核实到新提问。不要盲重试；先检查浏览器/会话记录（必要时 -Attach 接管），由 agent 决定下一步。" }
+if (-not $sendRes.sent) { Fail 8 "发送后 12s 内未核实到新提问。不要盲重试；先检查浏览器/会话记录（必要时 -BindChat 接管），由 agent 决定下一步。" }
 
 # 发送成功：新建模式捕获会话链接
 if ($creating) {

@@ -13,7 +13,7 @@
        T4 既无 -Question 也无模式   → 13
        T5 锁被活跃进程持有          → 12
        T6 旧文档链接认领             → 3（但必须报"旧格式链接"）
-       T7 -Attach + daemon 不可达    → 3
+       T7 -BindChat + daemon 不可达 → 3
        T8 -ListModels + daemon 不可达 → 3
        T9 -DryRun 结构化提问          → 0，且包含四段标题
        T10 新讨论未确认契约          → 15
@@ -130,8 +130,8 @@ try {
   Add-Result "T6 旧文档链接被认领" $adopted "exit=$($r.code)"
 
   # T7：Attach 关键词 + 不可达 daemon → 3（daemon 先失败）
-  $r = Invoke-Target -TargetArgs (@("-Attach", "某会话", "-Session", "t7", "-DocPath", (Join-Path $tmpDocs "t7.md")) + $deadDaemon) -Env $envMap
-  Add-Result "T7 -Attach + daemon 不可达 → 3" ($r.code -eq 3) "exit=$($r.code)"
+  $r = Invoke-Target -TargetArgs (@("-BindChat", "某会话", "-Session", "t7", "-DocPath", (Join-Path $tmpDocs "t7.md")) + $deadDaemon) -Env $envMap
+  Add-Result "T7 -BindChat + daemon 不可达 → 3" ($r.code -eq 3) "exit=$($r.code)"
 
   # T8：-ListModels + 不可达 daemon → 3（不需要 -Question）
   $r = Invoke-Target -TargetArgs (@("-ListModels") + $deadDaemon) -Env $envMap

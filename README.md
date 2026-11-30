@@ -67,7 +67,7 @@ pwsh -File $skill -Question $q2 -Session uart-basics -Progress
 # 查看已有讨论 / 后台进度 / 列出账号里的会话 / 接管某条已有会话
 pwsh -File $skill -Status
 pwsh -File $skill -ListChats
-pwsh -File $skill -Attach "会话标题关键字" -Session uart-basics
+pwsh -File $skill -BindChat "会话标题关键字" -Session uart-basics
 ```
 
 回答会直接打印到 stdout，同时追加到 `<当前目录>\docs\gemini_qa\<日期>-<session>.md`（可用 `-DocPath` 指定）。
@@ -89,6 +89,16 @@ pwsh -File $mode -ConvUrl https://gemini.google.com/u/0/app/<id> -Model "4 Neon"
 - `-Session` 复用讨论标签；不带 `-Session`/`-ConvUrl` 时复用 `gem-browse` 公共标签，不会反复开页面。
 - 成功输出 `OK: model=... thinking=... picker=...`。讨论在跑 `exit 12`；账号找不到 `14`；网络预检失败 `16`；模式未确认 `17`。
 - 英文界面自动映射 `High/Medium/Low`；`4 Carbon` 可能可见但不可选（tier/rollout），失败时保留当前 picker。
+
+## 图片 / 截图问答（手动粘贴）
+
+脚本不自动上传图片（CDP 文件选择被扩展拒绝），但可以给你留粘贴窗口：
+
+```powershell
+pwsh -File $skill -Session img-review -Question "请看这张波形，指出异常" -PauseBeforeSend 60 -Progress
+```
+
+脚本先填文字，留 60 秒；你到浏览器输入框 **Ctrl+V 粘贴截图/图片**，到时自动发送。推荐“先填文字、再粘贴”，避免 `fill` 选中全文时影响已有附件。
 
 ## 结构化提问（推荐）
 
@@ -120,11 +130,11 @@ pwsh -File $skill -Session arch-review `
 
 **按粒度给代码**：单个功能设计 → 一个/几个完整函数 + 架构说明，只带相关代码，不塞无关的解耦模块；系统设计或关键问题不确定 → 先梳理模块/接口/端口/连线，再上传相关完整文件。判断标准：这段代码离开上下文能否独立理解。
 
-完整相关文件用 `-ContextFile`（可多个，完整读入）。超长文件/文件夹用 Gemini 的「上传和工具 → 上传文件 / 上传文件夹」，上传后再 `-Attach` 到该会话发问。Verilog `.v/.sv` 不在上传 accept 列表里，改名为 `.txt`/`.md` 或走 `-ContextFile`。
+完整相关文件用 `-ContextFile`（可多个，完整读入）。超长文件/文件夹用 Gemini 的「上传和工具 → 上传文件 / 上传文件夹」，上传后再 `-BindChat` 到该会话发问。Verilog `.v/.sv` 不在上传 accept 列表里，改名为 `.txt`/`.md` 或走 `-ContextFile`。
 
 ## Deep Research
 
-项目启动的资料收集、标准/竞品/文献综述、研究型项目：用「上传和工具 → Deep Research」勾选，确认底部「来源」选择 **Google 搜索**（默认已勾选，不需要上传文件），然后发研究 brief（研究问题 / 范围与时间 / 来源要求 / 输出格式 / 排除项）。它会先生成研究方案，点方案里的「开始研究」后开始检索（页面显示“正在研究 N 个网站…”），分钟级后产出报告；侧栏标题会变成“<主题>调研报告”。脚本不会自动点「开始研究」，建议独立会话，完成后在网页端读/导出；后续追问用 `-Attach` 挂回。
+项目启动的资料收集、标准/竞品/文献综述、研究型项目：用「上传和工具 → Deep Research」勾选，确认底部「来源」选择 **Google 搜索**（默认已勾选，不需要上传文件），然后发研究 brief（研究问题 / 范围与时间 / 来源要求 / 输出格式 / 排除项）。它会先生成研究方案，点方案里的「开始研究」后开始检索（页面显示“正在研究 N 个网站…”），分钟级后产出报告；侧栏标题会变成“<主题>调研报告”。脚本不会自动点「开始研究」，建议独立会话，完成后在网页端读/导出；后续追问用 `-BindChat` 挂回。
 
 ## 首轮契约（只确认一次）
 
@@ -175,7 +185,7 @@ gemini-discuss/
 | `exit 16` | 代理/TUN 预检失败：打开 Clash Party、启用 TUN，确认能直连 https://gemini.google.com/；用 `-CheckNet` 诊断 |
 | `exit 17` | `-SetMode` 后模式未确认：看 stderr 的 picker；模型可能不可用，换回 `4 Neon` 或先 `-List` |
 | `exit 18` | 上次新建会话未确认（pending）：**不要自动再建**；检查浏览器后 `-ClearPending` 或 `-ForceNew` |
-| `exit 7` / `exit 8` | 页面降级/发送未核实：脚本不会自动重发；先检查浏览器/会话记录，必要时 `-Attach`，由 agent 决定 |
+| `exit 7` / `exit 8` | 页面降级/发送未核实：脚本不会自动重发；先检查浏览器/会话记录，必要时 `-BindChat`，由 agent 决定 |
 | 回答只拿到摘要 | 可能生成了 Canvas 卡片。看 stderr 的告警；下一轮在 `-Expect` 里明确“直接正文回答，不要创建 Canvas” |
 | 公式重复/代码语言是大写 | 说明本轮走了 DOM 兜底（复制按钮不可用）；优先检查「复制」按钮是否还在 |
 | 技能列表里没有 | 确认文件夹层级是 `.../skills/gemini-discuss/SKILL.md`，然后重启会话 |
