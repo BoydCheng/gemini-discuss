@@ -175,7 +175,6 @@ gemini-discuss/
 | `exit 16` | 代理/TUN 预检失败：打开 Clash Party、启用 TUN，确认能直连 https://gemini.google.com/；用 `-CheckNet` 诊断 |
 | `exit 17` | `-SetMode` 后模式未确认：看 stderr 的 picker；模型可能不可用，换回 `4 Neon` 或先 `-List` |
 | `exit 18` | 上次新建会话未确认（pending）：**不要自动再建**；检查浏览器后 `-ClearPending` 或 `-ForceNew` |
-| `exit 19` | Gemini 限流/额度耗尽：**不要重试**；等额度恢复或由 agent 决定 |
 | `exit 7` / `exit 8` | 页面降级/发送未核实：脚本不会自动重发；先检查浏览器/会话记录，必要时 `-Attach`，由 agent 决定 |
 | 回答只拿到摘要 | 可能生成了 Canvas 卡片。看 stderr 的告警；下一轮在 `-Expect` 里明确“直接正文回答，不要创建 Canvas” |
 | 公式重复/代码语言是大写 | 说明本轮走了 DOM 兜底（复制按钮不可用）；优先检查「复制」按钮是否还在 |

@@ -124,7 +124,6 @@
   16  网络/代理预检失败（Clash Party 未运行 / TUN 未开 / 直连 Gemini 地区不支持）
   17  -SetMode 后模式未确认（模型/思考档没有同时设置成功）
   18  上次新建会话未确认（有 pending 标记）；先检查浏览器，再 -ClearPending 或 -ForceNew
-  19  Gemini 限流/额度耗尽；脚本不会自动重试，等额度恢复或由 agent 决定
 .EXAMPLE
   pwsh -File ask-gemini.ps1 -Question "请介绍Modbus" -Session modbus-101 -New -ScopeConfirmed -Title "Modbus 入门"
 .EXAMPLE
@@ -692,19 +691,6 @@ function Get-PageState {
     if (-not $v) { return $null }
     return ($v | ConvertFrom-Json)
   } catch { return $null }
-}
-function Test-GeminiLimited {
-  # 只做“是否已经限流/额度耗尽”的判断，不重试、不发问。
-  param([string]$SessionName)
-  try {
-    $v = Eval-JS @'
-(() => {
-  const t = document.body.innerText || '';
-  return /you.?ve reached (your )?(daily )?limit|rate limit|too many requests|quota exceeded|请求过多|达到上限|已达上限|限流|稍后再试|try again later/i.test(t);
-})()
-'@ $SessionName
-    return ($v -eq $true)
-  } catch { return $false }
 }
 
 # ---------- 会话标签管理 ----------
@@ -2040,9 +2026,6 @@ Write-Warning "模式确认: $modeActual"
 
 # ---- 填入 + 发送（不做自动重发；失败由 agent 检查后决定） ----
 
-if (Test-GeminiLimited $WB_SESSION) {
-  Fail 19 "Gemini 已显示限流/额度耗尽。脚本不会自动重试；等额度恢复或由 agent 决定下一步。"
-}
 $script:BaseUq = 0
 $st0 = Get-PageState $WB_SESSION
 if ($st0) { $script:BaseUq = [int]$st0.uq }
@@ -2072,7 +2055,6 @@ if ($creating) { $script:ConvUrl = Get-HomeUrl $acctIndex }
 $sendRes = Try-SendRound -SessionName $WB_SESSION -TextValue $QuestionText
 if (-not $sendRes.sent -and $sendRes.err -eq 'fill') { Fail 7 "填入问题失败（.ql-editor 不可用，可能是页面改版）。不要盲重试；检查页面后由 agent 决定是否重跑。" }
 if (-not $sendRes.sent -and $sendRes.err -eq 'gate') { Fail 7 "填入后发送键未出现（页面可能降级）。不要盲重试；检查浏览器后由 agent 决定是否重跑。" }
-if (-not $sendRes.sent -and (Test-GeminiLimited $WB_SESSION)) { Fail 19 "Gemini 已显示限流/额度耗尽。脚本不会自动重试；等额度恢复或由 agent 决定下一步。" }
 if (-not $sendRes.sent) { Fail 8 "发送后 12s 内未核实到新提问。不要盲重试；先检查浏览器/会话记录（必要时 -Attach 接管），由 agent 决定下一步。" }
 
 # 发送成功：新建模式捕获会话链接
@@ -2180,9 +2162,6 @@ if (-not $script:Answer) {
   }
 }
 if (-not $script:Answer) {
-  if (Test-GeminiLimited $WB_SESSION) {
-    Fail 19 "Gemini 已显示限流/额度耗尽（生成超时）。脚本不会自动重试；等额度恢复或由 agent 决定下一步。"
-  }
   Fail 9 "生成超时（$TimeoutSec s）且无可用回答；会话链接已记录。不要自动重发；先检查会话/浏览器，由 agent 决定下一步。"
 }
 

@@ -429,7 +429,7 @@ pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thi
 
 | 禁止 | 原因 / 正确做法 |
 |---|---|
-| **发送“看起来失败”时自动重跑同一条命令** | 会重复提问并触发 Gemini 限流。脚本只返回错误；先 `-Status`/浏览器核对，由 agent 决定是否下一轮 |
+| **发送“看起来失败”时自动重跑同一条命令** | 会重复提问，并可能触发 Gemini 限流。脚本只返回错误；先 `-Status`/浏览器核对，由 agent 决定是否下一轮 |
 | **每轮改 session 名**（`xaxis` → `xaxis2`） | 会开出多条重复对话。同一个话题永远用同一个 `-Session` |
 | **每轮改 `-Title` / `-GroupTitle`** | 会在浏览器里多长出一个标签分组。分组名和标题一旦建立就粘在 state 里，别动 |
 | **同一个话题换文档**（`wedge.md` → `wedge2.md`） | 档案被撕碎。续聊必须复用同一份文档 |
@@ -487,12 +487,11 @@ pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thi
 
 ## 失败处理：脚本不自动重试（重要）
 
-- **脚本只是工具**：发送/页面/限流失败时，它只返回退出码和 stderr 证据，**不自动重载、不重发、不重开新会话**。下一步由 agent 检查浏览器/会话记录后决定。
+- **脚本只是工具**：发送/页面失败时，它只返回退出码和 stderr 证据，**不自动重载、不重发、不重开新会话**。下一步由 agent 检查浏览器/会话记录后决定。
 - **新建会话 pending**：新建失败会留下 `state\<session>.pending.json`；再次新建会 `exit 18`，不会又开一条。检查后由 agent 决定：
   - 已发出/已回答 → 收结果（`-Attach`/`-ConvUrl` 或手工整理），再清理；
   - 未发出 → 由 agent 决定 `-ClearPending` 后是否再跑一轮；
   - 放弃旧线程 → `-ForceNew`。
-- **限流**：检测到 limit/quota 文案 → `exit 19`；不要重试，等额度恢复。
 - **发送失败 7/8/9**：先 `-Status` / `-ListChats` / 浏览器核对；必要时 `-Attach` 接管原会话，不要自动重跑。
 - `-MaxRecover` 只用于“标签丢了，按 convUrl 重开标签”，**不是发送重试**。
 
@@ -516,7 +515,6 @@ pwsh -File tools\gemini-mode.ps1 -Account someone@gmail.com -Model "4 Neon" -Thi
 | 16 | 网络/代理预检失败 | 打开 Clash Party、启用 TUN 模式，确认能直连 https://gemini.google.com/；可用 `-CheckNet` 单独诊断，临时跳过用 `-SkipNetworkCheck` |
 | 17 | `-SetMode` 后模式未确认 | 看 stderr 的 `picker=`；模型可能不可用/未 rollout，换回 `4 Neon` 或 `-ListModels` 查看可用项 |
 | 18 | 上次新建会话未确认（pending 标记） | **不要自动再建**。先检查浏览器里是否已发出/已回答；确认后 `-ClearPending` 或 `-ForceNew` |
-| 19 | Gemini 限流/额度耗尽 | **不要重试**；等额度恢复或由 agent 决定下一步 |
 
 ---
 
